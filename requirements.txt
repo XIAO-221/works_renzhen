@@ -1,0 +1,10 @@
+opencv-python
+pillow
+numpy
+ultralytics
+matplotlib
+PyQt6
+deep-sort-realtime
+psutil
+pyqtgraph
+openpyxl

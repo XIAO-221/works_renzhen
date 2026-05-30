@@ -1,0 +1,45 @@
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Environment
+.env
+.venv/
+venv/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Large model files
+*.pt
+*.pth
+*.bin
+
+# Video files (large)
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# Logs and reports
+*.log
+speed_estimation_log.csv
+
+# Screenshots
+screenshots/
+
+# Claude
+.claude/

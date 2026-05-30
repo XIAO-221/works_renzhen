@@ -1,0 +1,21 @@
+{
+  "last_file_path": "",
+  "last_stream_url": "rtsp://admin:admin@192.168.1.100:554/live",
+  "last_mode": "车速检测",
+  "line_y_ratio": 0.53,
+  "pixels_per_meter": 15.0,
+  "tracker": "deepsort",
+  "model_path": "yolo11n.pt",
+  "speed_model_path": "yolo11n.pt",
+  "custom_model_path": "",
+  "custom_models": [],
+  "model_dir": "models",
+  "output_dir": ".",
+  "true_speeds_path": "",
+  "window_geometry": "01d9d0cb0003000000000000fffffff9000007ff0000044f000001c90000005a0000063d000003f9000000000200000008000000000000000017000007ff0000044f",
+  "log_level": "INFO",
+  "preview_update_interval": 5,
+  "stream_buffer_size": 1,
+  "auto_save_config": true,
+  "right_splitter_state": "000000ff0000000100000002000005a00000020801ffffffff010000000200"
+}
