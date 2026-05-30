@@ -1,0 +1,1530 @@
+// 第1页
+# -*- coding: utf-8 -*-
+"""
+=========================================================
+交通监控图像 / 视频增强系统（PyQt6 + 微信风格 QSS）
+=========================================================
+"""
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning, module="deep_sort_realtime")
+import ctypes
+import os
+import sys
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import QApplication
+from gui.styles import WECHAT_STYLE
+from gui.main_window import MainWindow
+def main():
+    # Windows 任务栏图标修正
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "traffic.enhance.app"
+        )
+    app = QApplication(sys.argv)
+    app.setStyleSheet(WECHAT_STYLE)
+    icon_path = "mydog.png"
+    if os.path.exists(icon_path):
+        app.setWindowIcon(QIcon(icon_path))
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())
+if __name__ == "__main__":
+    main()
+# -*- coding: utf-8 -*-
+"""
+配置管理模块
+提供 JSON 配置的持久化读写，支持默认值回退
+"""
+import json
+import os
+class ConfigManager:
+    DEFAULT_CONFIG = {
+        "last_file_path": "",
+        "last_stream_url": "rtsp://admin:admin@192.168.1.100:554/live",
+        "last_mode": "去雾",
+        "line_y_ratio": 0.5,
+        "pixels_per_meter": 15.0,
+        "tracker": "bytetrack",
+        "model_path": "yolo11n.pt",
+        "speed_model_path": "yolo11n.pt",
+        "custom_model_path": "",
+        "custom_models": [],
+// 第2页
+        "model_dir": "models",
+        "output_dir": ".",
+        "true_speeds_path": "",
+        "window_geometry": None,
+        "log_level": "INFO",
+        "preview_update_interval": 5,
+        "stream_buffer_size": 1,
+        "auto_save_config": True
+    }
+    def __init__(self, path="config.json"):
+        self.path = path
+        self._data = {}
+        self.load()
+    def load(self):
+        """从 JSON 文件加载配置，文件损坏或缺失时回退到默认值"""
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                # 合并默认值，确保新增字段存在
+                self._data = dict(self.DEFAULT_CONFIG)
+                self._data.update(loaded)
+                return
+            except Exception as e:
+                print(f"[警告] 配置文件加载失败，使用默认值: {e}")
+        self._data = dict(self.DEFAULT_CONFIG)
+    def save(self):
+        """保存当前配置到 JSON 文件"""
+        try:
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(self._data, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"[警告] 配置文件保存失败: {e}")
+    def get(self, key, default=None):
+        """获取配置项，若不存在则返回默认值"""
+        return self._data.get(key, default)
+    def set(self, key, value):
+        """设置配置项"""
+        self._data[key] = value
+    def get_all(self):
+        """返回当前配置字典的副本"""
+        return dict(self._data)
+# -*- coding: utf-8 -*-
+"""
+图像处理算法核心模块
+包含去雾、去雨等传统算法，以及 YOLO 自定义模型、车速检测处理器。
+"""
+import csv
+import os
+import time
+// 第3页
+from collections import defaultdict
+import cv2
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+matplotlib.use("Agg")
+# 尝试导入 Ultralytics YOLO 库
+try:
+    from ultralytics import YOLO
+except ImportError:
+    YOLO = None
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+class DehazeProcessor:
+    """暗通道先验去雾处理器"""
+    @staticmethod
+    def dark_channel(im, size=15):
+        b, g, r = cv2.split(im)
+        dc = cv2.min(cv2.min(r, g), b)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (size, size))
+        dark = cv2.erode(dc, kernel)
+        return dark
+    @staticmethod
+    def atmospheric_light(im, dark):
+        h, w = im.shape[:2]
+        imsz = h * w
+        numpx = int(max(imsz / 1000, 1))
+        darkvec = dark.reshape(imsz)
+        imvec = im.reshape(imsz, 3)
+        indices = darkvec.argsort()[imsz - numpx:]
+        atmsum = np.zeros([1, 3])
+        for ind in indices:
+            atmsum += imvec[ind]
+        A = atmsum / numpx
+        return A
+    @staticmethod
+    def transmission_estimate(im, A, size=15):
+        omega = 0.95
+        im3 = np.empty(im.shape, im.dtype)
+        for ind in range(3):
+            im3[:, :, ind] = im[:, :, ind] / A[0, ind]
+        transmission = 1 - omega * DehazeProcessor.dark_channel(im3, size)
+        return transmission
+    @staticmethod
+    def recover(im, t, A, tx=0.1):
+        res = np.empty(im.shape, im.dtype)
+        t = cv2.max(t, tx)
+        for ind in range(3):
+            res[:, :, ind] = (im[:, :, ind] - A[0, ind]) / t + A[0, ind]
+        return np.clip(res, 0, 1)
+    @staticmethod
+// 第4页
+    def process(img):
+        src = img.astype("float64") / 255
+        dark = DehazeProcessor.dark_channel(src)
+        A = DehazeProcessor.atmospheric_light(src, dark)
+        te = DehazeProcessor.transmission_estimate(src, A)
+        te = cv2.bilateralFilter(te.astype(np.float32), 9, 75, 75)
+        recovered = DehazeProcessor.recover(src, te, A)
+        recovered = np.uint8(recovered * 255)
+        detail = cv2.detailEnhance(recovered, sigma_s=10, sigma_r=0.15)
+        return detail
+class DerainProcessor:
+    """形态学去雨处理器"""
+    @staticmethod
+    def process(img):
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
+        _, rain_mask = cv2.threshold(blackhat, 25, 255, cv2.THRESH_BINARY)
+        result = cv2.inpaint(img, rain_mask, 3, cv2.INPAINT_TELEA)
+        gaussian = cv2.GaussianBlur(result, (0, 0), 3)
+        sharpened = cv2.addWeighted(result, 1.5, gaussian, -0.5, 0)
+        return sharpened
+class CustomModelProcessor:
+    """YOLO 自定义模型处理器"""
+    def __init__(self, model_path):
+        self.model_path = model_path
+        self.model = None
+        if YOLO is None:
+            raise ImportError(
+                "未检测到 ultralytics 库，无法加载 YOLO 模型。\n"
+                "请执行安装命令：pip install ultralytics"
+            )
+        try:
+            self.model = YOLO(model_path)
+            print(f"[信息] 模型加载成功: {model_path}")
+        except Exception as e:
+            raise RuntimeError(f"模型加载失败: {e}")
+    def process(self, frame):
+        if self.model is None:
+            print("[警告] 模型未加载，返回原图")
+            return frame
+        try:
+            results = self.model.predict(frame, verbose=False)
+            annotated = results[0].plot()
+            return annotated
+        except Exception as e:
+            print(f"[错误] 推理失败: {e}")
+            return frame
+class SpeedEstimationLogger:
+    def __init__(self, true_speeds=None):
+// 第5页
+        self.reset_logs()
+        self.log_file = "speed_estimation_log.csv"
+        with open(self.log_file, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                "count", "track_id", "vehicle_type", "detection_confidence",
+                "pred_speed", "true_speed", "error", "direction", "frame_num"
+            ])
+        # 真实速度标定数据，仅用于评估模式；默认 None 表示不计算误差
+        self.true_speeds = true_speeds
+        self.count = 0
+    def reset_logs(self):
+        self.confidences = []
+        self.errors = []
+        self.speed_changes = []
+        self.track_history = defaultdict(list)
+        self.vehicle_counts = {
+            "car": 0,
+            "motorcycle": 0,
+            "bus": 0,
+            "truck": 0
+        }
+    def log_estimation(self, track_id, vehicle_type, conf, pred_speed, direction, frame_num):
+        self.count += 1
+        if self.true_speeds is not None:
+            true_speed = self.true_speeds.get(self.count, -1)
+            error = abs(pred_speed - true_speed) if true_speed != -1 else -1
+        else:
+            true_speed = -1
+            error = -1
+        if vehicle_type in self.vehicle_counts:
+            self.vehicle_counts[vehicle_type] += 1
+        with open(self.log_file, "a", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                self.count, track_id, vehicle_type, conf,
+                pred_speed, true_speed, error, direction, frame_num
+            ])
+        if self.true_speeds is not None and true_speed != -1:
+            self.confidences.append(conf)
+            self.errors.append(error)
+        self.track_history[track_id].append((frame_num, pred_speed))
+    def calculate_metrics(self):
+        metrics = {}
+        if self.true_speeds is not None and len(self.errors) > 0:
+            errors = np.array(self.errors)
+            metrics.update({
+                "MAE": np.mean(errors),
+                "MSE": np.mean(errors ** 2),
+                "Error>10km/h": np.sum(errors > 10) / len(errors),
+// 第6页
+                "Avg Confidence": np.mean(self.confidences),
+                "Low Confidence": np.sum(np.array(self.confidences) < 0.5) / len(self.confidences)
+            })
+        changes = []
+        for track_id, history in self.track_history.items():
+            if len(history) > 1:
+                speeds = [h[1] for h in history]
+                changes.extend(np.abs(np.diff(speeds)))
+        if changes:
+            metrics["Speed Change>20km/h"] = np.sum(np.array(changes) > 20) / len(changes)
+        metrics.update(self.vehicle_counts)
+        return metrics
+    def generate_report(self, output_dir="report"):
+        os.makedirs(output_dir, exist_ok=True)
+        metrics = self.calculate_metrics()
+        with open(f"{output_dir}/summary.txt", "w") as f:
+            f.write("=== Vehicle Speed Estimation Report ===\n")
+            f.write(f"Evaluation Time: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write("\n[Vehicle Counts]\n")
+            for vehicle_type, count in self.vehicle_counts.items():
+                f.write(f"{vehicle_type:<15}: {count}\n")
+            if self.true_speeds is not None:
+                f.write("\n[Key Metrics]\n")
+                for k, v in metrics.items():
+                    if k not in self.vehicle_counts:
+                        f.write(f"{k:<20}: {v:.4f}\n")
+            else:
+                f.write("\n[Note] 未提供真实速度标定数据，仅统计车辆数量\n")
+        plt.figure(figsize=(15, 10))
+        plt.subplot(2, 2, 1)
+        plt.hist(self.confidences, bins=20, range=(0, 1))
+        plt.title("Detection Confidence Distribution")
+        plt.subplot(2, 2, 2)
+        if self.true_speeds is not None and self.errors:
+            plt.hist(self.errors, bins=20)
+            plt.title("Speed Error Distribution")
+        else:
+            plt.text(0.5, 0.5, "No ground truth data",
+                     ha="center", va="center", transform=plt.gca().transAxes)
+            plt.title("Speed Error Distribution (N/A)")
+        plt.subplot(2, 2, 3)
+        if self.true_speeds is not None and len(self.confidences) >= 2:
+            x = np.array(self.confidences)
+            y = np.array(self.errors)
+            plt.scatter(x, y, alpha=0.5)
+            coeffs = np.polyfit(x, y, deg=1)
+            trend_line = np.poly1d(coeffs)
+            plt.plot(
+                x, trend_line(x), "r--",
+                label=f"Trend: y={coeffs[0]:.2f}x+{coeffs[1]:.2f}"
+// 第7页
+            )
+            correlation = np.corrcoef(x, y)[0, 1]
+            plt.text(
+                0.05, 0.95,
+                f"Corr: {correlation:.2f}\nSlope: {coeffs[0]:.2f}",
+                transform=plt.gca().transAxes,
+                bbox=dict(facecolor="white", alpha=0.8)
+            )
+            plt.title("Confidence vs Error")
+            plt.xlabel("Confidence")
+            plt.ylabel("Error (km/h)")
+            plt.legend()
+        else:
+            plt.text(0.5, 0.5, "No ground truth data",
+                     ha="center", va="center", transform=plt.gca().transAxes)
+            plt.title("Confidence vs Error (N/A)")
+        plt.tight_layout()
+        plt.savefig(f"{output_dir}/analysis_plots.png")
+        plt.close()
+    def export_excel(self, output_path: str):
+        """导出检测结果为 Excel"""
+        try:
+            import openpyxl
+        except ImportError:
+            raise ImportError("导出 Excel 需要安装 openpyxl: pip install openpyxl")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "车速检测结果"
+        headers = [
+            "count", "track_id", "vehicle_type", "detection_confidence",
+            "pred_speed", "true_speed", "error", "direction", "frame_num"
+        ]
+        ws.append(headers)
+        if os.path.exists(self.log_file):
+            with open(self.log_file, "r", newline="", encoding="utf-8") as f:
+                reader = csv.reader(f)
+                next(reader, None)
+                for row in reader:
+                    ws.append(row)
+        wb.save(output_path)
+    def export_json(self, output_path: str):
+        """导出检测结果为 JSON"""
+        import json
+        data = []
+        if os.path.exists(self.log_file):
+            with open(self.log_file, "r", newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    data.append(row)
+        with open(output_path, "w", encoding="utf-8") as f:
+// 第8页
+            json.dump(data, f, ensure_ascii=False, indent=2)
+class SpeedEstimationProcessor:
+    """
+    车辆速度估计与计数处理器
+    基于 YOLO 跟踪，检测穿越标定线的车辆并估算速度
+    """
+    def __init__(self, model_path="yolo11n.pt", config=None):
+        if YOLO is None:
+            raise ImportError(
+                "未检测到 ultralytics 库，无法加载 YOLO 模型。\n"
+                "请执行安装命令：pip install ultralytics"
+            )
+        self.model = YOLO(model_path)
+        self.config = config or {}
+        self.logger = SpeedEstimationLogger(
+            true_speeds=self.config.get("true_speeds")
+        )
+        self.track_history = defaultdict(list)
+        self.crossed_objects = set()
+        self.line_y = self.config.get("line_y")
+        self.line_y_ratio = self.config.get("line_y_ratio")
+        self.pixels_per_meter = self.config.get("pixels_per_meter", 15)
+        self.frame_count = 0
+        self.on_vehicle_crossed = None  # callback(track_id, type, speed, direction, frame_num)
+        # 跟踪算法配置
+        self.tracker = self.config.get("tracker", "bytetrack")
+        self._tracker_file = f"{self.tracker}.yaml"
+        # DeepSORT 初始化（如需要）
+        self._deepsort = None
+        if self.tracker == "deepsort":
+            try:
+                from deep_sort_realtime.deepsort_tracker import DeepSort
+                self._deepsort = DeepSort(max_age=30)
+            except ImportError:
+                raise ImportError(
+                    "使用 DeepSORT 需安装 deep-sort-realtime：\n"
+                    "pip install deep-sort-realtime"
+                )
+        # 跟踪质量统计
+        self._prev_track_ids = set()
+        self._prev_boxes = {}  # track_id -> (x, y)
+        self.id_switch_count = 0
+        self.lost_count = 0
+        self.active_count = 0
+        self.total_unique_ids = set()
+        self.on_tracking_stats = None  # callback(active, lost, idsw, total_ids)
+        self.last_detections = []  # 最新帧的检测结果，供 UI 悬停显示
+    def _update_tracking_stats(self, current_track_ids, current_boxes):
+        """更新跟踪质量统计并触发回调"""
+        lost_this_frame = len(self._prev_track_ids - current_track_ids)
+// 第9页
+        self.lost_count += lost_this_frame
+        self.active_count = len(current_track_ids)
+        self.total_unique_ids.update(current_track_ids)
+        # 启发式 ID Switch 检测：位置相近但 ID 变化
+        for tid, (cx, cy) in current_boxes.items():
+            if tid in self._prev_track_ids:
+                continue
+            for prev_tid, (px, py) in self._prev_boxes.items():
+                if prev_tid not in current_track_ids:
+                    dist = ((cx - px) ** 2 + (cy - py) ** 2) ** 0.5
+                    if dist < 50:  # 50 像素阈值
+                        self.id_switch_count += 1
+                        break
+        self._prev_track_ids = current_track_ids
+        self._prev_boxes = current_boxes
+        if self.on_tracking_stats is not None:
+            self.on_tracking_stats(
+                self.active_count, self.lost_count,
+                self.id_switch_count, len(self.total_unique_ids)
+            )
+    def _track_ultralytics(self, frame):
+        """使用 ultralytics 原生跟踪（ByteTrack / BoT-SORT）"""
+        results = self.model.track(
+            frame, persist=True, classes=[2, 3, 5, 7],
+            tracker=self._tracker_file, verbose=False
+        )
+        return results[0]
+    def _track_deepsort(self, frame):
+        """使用 DeepSort 进行跟踪"""
+        results = self.model.predict(frame, classes=[2, 3, 5, 7], verbose=False)
+        det = results[0]
+        detections = []
+        if det.boxes is not None:
+            for box, conf, cls in zip(det.boxes.xyxy, det.boxes.conf, det.boxes.cls):
+                x1, y1, x2, y2 = box.tolist()
+                detections.append(([x1, y1, x2 - x1, y2 - y1], conf.item(), int(cls.item())))
+        tracks = self._deepsort.update_tracks(detections, frame=frame)
+        # 将 DeepSort 结果转换为与 ultralytics 兼容的格式
+        class FakeBoxes:
+            def __init__(self):
+                self.id = None
+                self.xywh = None
+                self.cls = None
+                self.conf = None
+        fake_result = type('Result', (), {'boxes': FakeBoxes()})()
+        track_ids = []
+        xywh_list = []
+        cls_list = []
+        conf_list = []
+        for track in tracks:
+// 第10页
+            if not track.is_confirmed():
+                continue
+            track_id = track.track_id
+            # DeepSort 的 track_id 是字符串，转为 int 以便后续 torch.tensor 处理
+            try:
+                track_id = int(track_id)
+            except (TypeError, ValueError):
+                # 无法转 int 时使用哈希值（保持一致性）
+                track_id = abs(hash(str(track_id))) % (10 ** 8)
+            x1, y1, x2, y2 = track.to_ltrb()
+            cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+            w, h = x2 - x1, y2 - y1
+            cls = track.det_class if hasattr(track, 'det_class') else 2
+            conf = track.score if hasattr(track, 'score') and track.score is not None else 0.8
+            track_ids.append(track_id)
+            xywh_list.append([cx, cy, w, h])
+            cls_list.append(int(cls))
+            conf_list.append(float(conf))
+        if track_ids:
+            import torch
+            fake_result.boxes.id = torch.tensor(track_ids)
+            fake_result.boxes.xywh = torch.tensor(xywh_list)
+            fake_result.boxes.cls = torch.tensor(cls_list)
+            fake_result.boxes.conf = torch.tensor(conf_list)
+        else:
+            fake_result.boxes.id = None
+        return fake_result
+    def process(self, frame):
+        """
+        对单帧图像执行车辆跟踪与速度估计，并在画面上绘制检测框与计数信息
+        参数:
+            frame: numpy.ndarray，OpenCV BGR 格式
+        返回:
+            numpy.ndarray，绘制了检测结果的图像，BGR 格式
+        """
+        self.frame_count += 1
+        h, w = frame.shape[:2]
+        if self.line_y_ratio is not None:
+            self.line_y = int(self.line_y_ratio * h)
+        elif self.line_y is None:
+            self.line_y = h // 2
+        if self.tracker == "deepsort":
+            det_result = self._track_deepsort(frame)
+        else:
+            det_result = self._track_ultralytics(frame)
+        cv2.line(frame, (0, self.line_y), (w, self.line_y), (0, 255, 0), 2)
+        current_track_ids = set()
+        current_boxes = {}
+        frame_detections = []
+        if det_result.boxes.id is not None:
+// 第11页
+            boxes = det_result.boxes.xywh.cpu()
+            track_ids = det_result.boxes.id.int().cpu().tolist()
+            classes_list = det_result.boxes.cls.int().cpu().tolist()
+            confidences = det_result.boxes.conf.cpu().tolist()
+            for box, track_id, cls, conf in zip(boxes, track_ids, classes_list, confidences):
+                x, y, width, height = box
+                center_x, center_y = int(x), int(y)
+                half_w, half_h = int(width / 2), int(height / 2)
+                bbox = (int(x) - half_w, int(y) - half_h, int(x) + half_w, int(y) + half_h)
+                vehicle_type = {
+                    2: "car", 3: "motorcycle", 5: "bus", 7: "truck"
+                }.get(cls, f"class_{cls}")
+                current_track_ids.add(track_id)
+                current_boxes[track_id] = (center_x, center_y)
+                track = self.track_history[track_id]
+                track.append((center_x, center_y, time.time(), cls))
+                if len(track) > 30:
+                    track.pop(0)
+                if len(track) >= 2:
+                    prev_y = track[-2][1]
+                    current_y = track[-1][1]
+                    crossed_same = (prev_y < self.line_y and current_y >= self.line_y
+                                    and track_id not in self.crossed_objects)
+                    crossed_opp = (prev_y > self.line_y and current_y <= self.line_y
+                                   and track_id not in self.crossed_objects)
+                    if crossed_same or crossed_opp:
+                        direction = "opposite" if prev_y < self.line_y else "same"
+                        self.crossed_objects.add(track_id)
+                        # 使用短窗口计算瞬时速度，避免全轨迹平均的系统性偏差
+                        window_size = min(10, len(track))
+                        x1, y1, t1, _ = track[-window_size]
+                        x2, y2, t2, _ = track[-1]
+                        distance_pixels = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+                        distance_meters = distance_pixels / self.pixels_per_meter
+                        time_diff = t2 - t1
+                        if time_diff > 0:
+                            speed_kmh = (distance_meters / time_diff) * 3.6
+                            self.logger.log_estimation(
+                                track_id=track_id,
+                                vehicle_type=vehicle_type,
+                                conf=conf,
+                                pred_speed=speed_kmh,
+                                direction=direction,
+                                frame_num=self.frame_count
+                            )
+                            if self.on_vehicle_crossed is not None:
+                                self.on_vehicle_crossed(
+                                    track_id, vehicle_type, speed_kmh,
+                                    direction, self.frame_count
+                                )
+// 第12页
+                # 计算当前帧的瞬时速度（基于短窗口）
+                current_speed = None
+                if len(track) >= 3:
+                    wx1, wy1, wt1, _ = track[-3]
+                    wx2, wy2, wt2, _ = track[-1]
+                    wd = ((wx2 - wx1) ** 2 + (wy2 - wy1) ** 2) ** 0.5
+                    wdt = wt2 - wt1
+                    if wdt > 0:
+                        current_speed = (wd / self.pixels_per_meter / wdt) * 3.6
+                frame_detections.append({
+                    "bbox": bbox,
+                    "track_id": track_id,
+                    "label": vehicle_type,
+                    "conf": float(conf),
+                    "speed": current_speed,
+                })
+                cv2.rectangle(
+                    frame,
+                    (int(x - width / 2), int(y - height / 2)),
+                    (int(x + width / 2), int(y + height / 2)),
+                    (255, 0, 0), 2
+                )
+                cv2.putText(
+                    frame, f"ID: {track_id}",
+                    (int(x - width / 2), int(y - height / 2) - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 0), 2
+                )
+        self._update_tracking_stats(current_track_ids, current_boxes)
+        counts_text = (
+            f"Total: {self.logger.count} | Car: {self.logger.vehicle_counts['car']} | "
+            f"Motorcycle: {self.logger.vehicle_counts['motorcycle']} | "
+            f"Bus: {self.logger.vehicle_counts['bus']} | Truck: {self.logger.vehicle_counts['truck']}"
+        )
+        cv2.putText(
+            frame, counts_text,
+            (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2
+        )
+        # 在画面上叠加跟踪算法与质量指标
+        stats_text = (
+            f"Tracker: {self.tracker.upper()} | Active: {self.active_count} | "
+            f"Lost: {self.lost_count} | IDSW: {self.id_switch_count}"
+        )
+        cv2.putText(
+            frame, stats_text,
+            (20, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2
+        )
+        self.last_detections = frame_detections
+        return frame
+    def generate_report(self, output_dir="report"):
+        """生成速度估计评估报告（CSV 日志 + 汇总文本 + 可视化图表）"""
+// 第13页
+        self.logger.generate_report(output_dir)
+    def export_excel(self, output_path: str):
+        """导出检测结果为 Excel"""
+        self.logger.export_excel(output_path)
+    def export_json(self, output_path: str):
+        """导出检测结果为 JSON"""
+        self.logger.export_json(output_path)
+def get_processor(mode, model_path=None, config=None):
+    """
+    处理器工厂函数
+    参数:
+        mode: 模式名称字符串
+        model_path: 自定义模型或车速检测的模型路径
+        config: 可选配置字典（目前仅车速检测使用）
+    返回:
+        具有 process(img) 方法的处理器实例
+    """
+    if mode == "去雾":
+        return DehazeProcessor()
+    elif mode == "去雨":
+        return DerainProcessor()
+    elif mode == "去雾 + 去雨":
+        class ComboProcessor:
+            @staticmethod
+            def process(img):
+                tmp = DerainProcessor.process(img)
+                return DehazeProcessor.process(tmp)
+        return ComboProcessor()
+    elif mode == "自定义模型":
+        if model_path is None:
+            raise ValueError("使用自定义模型时，必须提供 model_path 参数")
+        return CustomModelProcessor(model_path)
+    elif mode == "车速检测":
+        if model_path is None:
+            raise ValueError("车速检测需要提供 model_path 参数")
+        return SpeedEstimationProcessor(model_path, config=config)
+    else:
+        raise ValueError(f"未知的处理模式: {mode}")
+# -*- coding: utf-8 -*-
+"""
+主窗口（QMainWindow + 微信风格 QSS）
+左侧控制面板 + 右侧视频预览 + 底部日志
+"""
+import logging
+import os
+import shutil
+import cv2
+import numpy as np
+from PyQt6.QtCore import Qt, QThreadPool, QUrl
+from PyQt6.QtGui import QAction, QShortcut, QKeySequence, QPixmap, QDesktopServices
+// 第14页
+from PyQt6.QtWidgets import (
+    QMainWindow, QSplitter, QFileDialog, QMessageBox,
+    QStatusBar, QLabel, QDialog, QVBoxLayout, QHBoxLayout, QApplication,
+    QPushButton, QStackedWidget, QWidget
+)
+import version
+from config.settings import ConfigManager
+from core.processors import get_processor
+from gui.control_panel import ControlPanel
+from gui.video_widget import VideoWidget
+from gui.log_panel import LogPanel
+from gui.settings_dialog import SettingsDialog
+from gui.model_manager_page import ModelManagerPage
+from gui.report_page import ReportPage
+from gui.performance_panel import PerformancePanel
+from gui.dataset_page import DatasetPage
+from gui.theme import Color, set_scale
+from gui.styles import build_stylesheet
+from gui.error_dialog import show_error
+from workers.file_processor_worker import FileProcessorWorker
+from workers.stream_worker import StreamWorker
+class MainWindow(QMainWindow):
+    """PyQt6 主窗口（微信现代化风格）"""
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("智能交通图像增强系统")
+        self.resize(1400, 900)
+        self.config = ConfigManager()
+        self.stream_worker = None
+        self.file_worker = None
+        self.current_processor = None
+        self.is_streaming = False
+        self.is_processing = False
+        self.last_output = None
+        self._file_paused = False
+        self._task_queue = []
+        self._current_task_index = -1
+        self._setup_ui()
+        self._setup_menu()
+        self._setup_shortcuts()
+        self._connect_signals()
+        self._load_config()
+        self._setup_logging()
+    # =====================================================
+    # UI 构建
+    # =====================================================
+    def _setup_ui(self):
+        # 创建功能页面
+        self.stacked_widget = QStackedWidget()
+        # Page 0: 实时检测
+// 第15页
+        self.detection_page = self._create_detection_page()
+        self.stacked_widget.addWidget(self.detection_page)
+        # Page 1: 模型库
+        self.model_manager_page = ModelManagerPage(self.config)
+        self.stacked_widget.addWidget(self.model_manager_page)
+        # Page 2: 数据报表
+        self.report_page = ReportPage()
+        self.stacked_widget.addWidget(self.report_page)
+        # Page 3: 数据集工具
+        self.dataset_page = DatasetPage()
+        self.stacked_widget.addWidget(self.dataset_page)
+        # 左侧导航栏
+        nav_widget = QWidget()
+        nav_widget.setFixedWidth(140)
+        nav_widget.setStyleSheet(f"background-color: {Color.BG_CARD}; border-right: 1px solid {Color.BORDER};")
+        nav_layout = QVBoxLayout(nav_widget)
+        nav_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        nav_layout.setSpacing(2)
+        nav_layout.setContentsMargins(0, 16, 0, 16)
+        self.nav_btn_detection = QPushButton("实时检测")
+        self.nav_btn_detection.setObjectName("nav")
+        self.nav_btn_detection.setCheckable(True)
+        self.nav_btn_detection.setChecked(True)
+        self.nav_btn_detection.clicked.connect(lambda: self._switch_page(0))
+        nav_layout.addWidget(self.nav_btn_detection)
+        self.nav_btn_models = QPushButton("模型库")
+        self.nav_btn_models.setObjectName("nav")
+        self.nav_btn_models.setCheckable(True)
+        self.nav_btn_models.clicked.connect(lambda: self._switch_page(1))
+        nav_layout.addWidget(self.nav_btn_models)
+        self.nav_btn_reports = QPushButton("数据报表")
+        self.nav_btn_reports.setObjectName("nav")
+        self.nav_btn_reports.setCheckable(True)
+        self.nav_btn_reports.clicked.connect(lambda: self._switch_page(2))
+        nav_layout.addWidget(self.nav_btn_reports)
+        self.nav_btn_dataset = QPushButton("数据集")
+        self.nav_btn_dataset.setObjectName("nav")
+        self.nav_btn_dataset.setCheckable(True)
+        self.nav_btn_dataset.clicked.connect(lambda: self._switch_page(3))
+        nav_layout.addWidget(self.nav_btn_dataset)
+        nav_layout.addStretch()
+        # 主布局
+        central = QWidget()
+        layout = QHBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(nav_widget)
+        layout.addWidget(self.stacked_widget, 1)
+        self.setCentralWidget(central)
+        # 状态栏
+// 第16页
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.status_label = QLabel("就绪")
+        self.status_label.setObjectName("statusReady")
+        self.status_bar.addWidget(self.status_label)
+        self.fps_label = QLabel("FPS: --")
+        self.status_bar.addPermanentWidget(self.fps_label)
+        self.track_stats_label = QLabel("Active: -- | Lost: -- | IDSW: --")
+        self.status_bar.addPermanentWidget(self.track_stats_label)
+    def _create_detection_page(self):
+        """创建实时检测页面（控制面板 + 视频预览 + 性能监控 + 日志）"""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        # 上方：控制面板 + (视频预览 + 性能监控)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.control_panel = ControlPanel()
+        # 右侧垂直分割：视频预览 + 性能面板
+        self.right_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.video_widget = VideoWidget()
+        self.performance_panel = PerformancePanel()
+        self.right_splitter.addWidget(self.video_widget)
+        self.right_splitter.addWidget(self.performance_panel)
+        self.right_splitter.setStretchFactor(0, 3)
+        self.right_splitter.setStretchFactor(1, 1)
+        splitter.addWidget(self.control_panel)
+        splitter.addWidget(self.right_splitter)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        layout.addWidget(splitter, 1)
+        # 下方：日志面板
+        self.log_panel = LogPanel()
+        self.log_panel.setMaximumHeight(150)
+        layout.addWidget(self.log_panel)
+        return page
+    def _switch_page(self, index: int):
+        """切换主功能页面"""
+        self.stacked_widget.setCurrentIndex(index)
+        buttons = [self.nav_btn_detection, self.nav_btn_models,
+                   self.nav_btn_reports, self.nav_btn_dataset]
+        for idx, btn in enumerate(buttons):
+            btn.setChecked(idx == index)
+        if index == 1:
+            self.model_manager_page.refresh()
+        elif index == 2:
+            self.report_page.refresh()
+        elif index == 3:
+            self.dataset_page.refresh()
+    def _set_status(self, text: str, level: str = "ready"):
+// 第17页
+        """更新状态栏文本与颜色 (ready/busy/ok/error)"""
+        name_map = {
+            "ready": "statusReady",
+            "busy": "statusBusy",
+            "ok": "statusOk",
+            "error": "statusError",
+        }
+        self.status_label.setText(text)
+        self.status_label.setObjectName(name_map.get(level, "statusReady"))
+        self.status_label.style().unpolish(self.status_label)
+        self.status_label.style().polish(self.status_label)
+    def _update_fps_label(self, fps: float = None):
+        """根据 fps 阈值更新颜色：>=20 绿，10-20 黄，<10 红"""
+        if fps is None:
+            self.fps_label.setText("FPS: --")
+            self.fps_label.setObjectName("")
+        else:
+            self.fps_label.setText(f"FPS: {fps:.1f}")
+            if fps >= 20:
+                self.fps_label.setObjectName("metricGood")
+            elif fps >= 10:
+                self.fps_label.setObjectName("metricWarn")
+            else:
+                self.fps_label.setObjectName("metricBad")
+        self.fps_label.style().unpolish(self.fps_label)
+        self.fps_label.style().polish(self.fps_label)
+    def _setup_menu(self):
+        menubar = self.menuBar()
+        file_menu = menubar.addMenu("文件(&F)")
+        open_act = QAction("打开(&O)", self)
+        open_act.setShortcut(QKeySequence.StandardKey.Open)
+        open_act.triggered.connect(self._on_open_file)
+        file_menu.addAction(open_act)
+        save_act = QAction("保存结果(&S)", self)
+        save_act.setShortcut(QKeySequence.StandardKey.Save)
+        save_act.triggered.connect(self._save_result)
+        file_menu.addAction(save_act)
+        file_menu.addSeparator()
+        settings_act = QAction("设置(&P)", self)
+        settings_act.triggered.connect(self._open_settings)
+        file_menu.addAction(settings_act)
+        file_menu.addSeparator()
+        exit_act = QAction("退出(&Q)", self)
+        exit_act.triggered.connect(self.close)
+        file_menu.addAction(exit_act)
+        # 帮助菜单
+        help_menu = menubar.addMenu("帮助(&H)")
+        about_act = QAction("关于(&A)", self)
+        about_act.triggered.connect(self._show_about)
+        help_menu.addAction(about_act)
+// 第18页
+    def _setup_shortcuts(self):
+        QShortcut(QKeySequence("Space"), self, self._on_toggle_pause)
+        QShortcut(QKeySequence("Escape"), self, self._on_escape)
+    def _on_escape(self):
+        """Escape 键：先退出全屏，再停止流"""
+        if self.video_widget.is_fullscreen():
+            self.video_widget._toggle_fullscreen()
+        else:
+            self._stop_stream()
+        QShortcut(QKeySequence("F11"), self, self._toggle_video_fullscreen)
+        QShortcut(QKeySequence("Shift+S"), self, self._take_screenshot)
+    def _toggle_video_fullscreen(self):
+        self.video_widget._toggle_fullscreen()
+    def _take_screenshot(self):
+        self.video_widget.take_screenshot()
+    def _connect_signals(self):
+        cp = self.control_panel
+        cp.file_selected.connect(self._on_file_selected)
+        cp.mode_changed.connect(self._on_mode_changed)
+        cp.start_processing.connect(self._start_file_processing)
+        cp.save_result.connect(self._save_result)
+        cp.start_stream.connect(self._start_stream)
+        cp.stop_stream.connect(self._stop_stream)
+        cp.line_ratio_changed.connect(self.video_widget.set_line_ratio)
+        cp.line_ratio_changed.connect(self._on_line_ratio_changed)
+        cp.pixels_per_meter_changed.connect(self._on_ppm_changed)
+        cp.tracker_changed.connect(self._on_tracker_changed)
+        cp.toggle_pause.connect(self._on_toggle_pause)
+        cp.model_path_changed.connect(self._on_model_path_changed)
+        cp.export_excel.connect(self._on_export_excel)
+        cp.export_json.connect(self._on_export_json)
+        cp.open_model_manager.connect(lambda: self._switch_page(1))
+        self.video_widget.line_changed.connect(cp.set_line_ratio)
+        self.video_widget.add_file_clicked.connect(self._on_open_file)
+        self.video_widget.open_camera_clicked.connect(lambda: self._start_stream(0))
+        self.video_widget.screenshot_taken.connect(self._on_screenshot_taken)
+        self.video_widget.fullscreen_toggled.connect(self._on_video_fullscreen)
+    # =====================================================
+    # 配置加载与持久化
+    # =====================================================
+    def _load_config(self):
+        # 恢复界面缩放
+        saved_scale = self.config.get("ui_scale")
+        if saved_scale:
+            set_scale(float(saved_scale))
+            QApplication.instance().setStyleSheet(build_stylesheet())
+        geo = self.config.get("window_geometry")
+        if geo:
+            try:
+                self.restoreGeometry(bytes.fromhex(geo))
+// 第19页
+            except Exception:
+                pass
+        # 恢复 splitter 状态
+        splitter_state = self.config.get("right_splitter_state")
+        if splitter_state:
+            try:
+                self.right_splitter.restoreState(bytes.fromhex(splitter_state))
+            except Exception:
+                pass
+        self.control_panel.set_mode(self.config.get("last_mode", "去雾"))
+        self.control_panel.set_url(self.config.get("last_stream_url", ""))
+        self.control_panel.set_line_ratio(self.config.get("line_y_ratio", 0.5))
+        self.control_panel.set_pixels_per_meter(self.config.get("pixels_per_meter", 15.0))
+        self.control_panel.set_tracker(self.config.get("tracker", "bytetrack"))
+        self.control_panel.set_model_path(self.config.get("speed_model_path", "yolo11n.pt"))
+        self._on_mode_changed(self.control_panel.get_mode())
+    def closeEvent(self, event):
+        self.config.set("window_geometry", self.saveGeometry().toHex().data().decode())
+        self.config.set("right_splitter_state", self.right_splitter.saveState().toHex().data().decode())
+        self.config.set("last_mode", self.control_panel.get_mode())
+        self.config.set("last_stream_url", self.control_panel.get_url())
+        self.config.set("line_y_ratio", self.control_panel.get_line_ratio())
+        self.config.set("pixels_per_meter", self.control_panel.get_pixels_per_meter())
+        self.config.set("tracker", self.control_panel.get_tracker())
+        self.config.set("speed_model_path", self.control_panel.get_model_path())
+        self.config.save()
+        self._stop_stream()
+        if self.file_worker:
+            self.file_worker.cancel()
+            QThreadPool.globalInstance().waitForDone(3000)
+        event.accept()
+    # =====================================================
+    # 通用事件处理
+    # =====================================================
+    def _on_open_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择文件", self.config.get("last_file_path", ""),
+            "媒体文件 (*.jpg *.png *.jpeg *.bmp *.mp4 *.avi *.mov *.mkv)"
+        )
+        if path:
+            self.control_panel.set_file_path(path)
+            self.config.set("last_file_path", path)
+            self._on_file_selected(path)
+    def _on_file_selected(self, path):
+        self.log_panel.append_info(f"已选择文件: {path}")
+        ext = os.path.splitext(path)[1].lower()
+        if ext in (".mp4", ".avi", ".mov", ".mkv"):
+            cap = cv2.VideoCapture(path)
+            ret, frame = cap.read()
+            cap.release()
+// 第20页
+            if ret:
+                self.video_widget.set_frame(frame)
+        else:
+            img = cv2.imread(path)
+            if img is not None:
+                self.video_widget.set_frame(img)
+    def _on_mode_changed(self, mode):
+        is_speed = (mode == "车速检测")
+        self.video_widget.set_show_line(is_speed)
+        if self.current_processor and hasattr(self.current_processor, "line_y_ratio"):
+            self.current_processor.line_y_ratio = self.control_panel.get_line_ratio()
+        if self.current_processor and hasattr(self.current_processor, "pixels_per_meter"):
+            self.current_processor.pixels_per_meter = self.control_panel.get_pixels_per_meter()
+    def _on_line_ratio_changed(self, ratio):
+        self.config.set("line_y_ratio", ratio)
+        if self.current_processor and hasattr(self.current_processor, "line_y_ratio"):
+            self.current_processor.line_y_ratio = ratio
+    def _on_ppm_changed(self, value):
+        self.config.set("pixels_per_meter", value)
+        if self.current_processor and hasattr(self.current_processor, "pixels_per_meter"):
+            self.current_processor.pixels_per_meter = value
+    def _on_tracker_changed(self, tracker: str):
+        self.config.set("tracker", tracker)
+        # 未运行时只更新配置即可
+        if not (self.is_streaming or self.is_processing):
+            return
+        # 运行中切换：需要弹确认，确认后必须重建 processor 才能真正生效
+        reply = QMessageBox.question(
+            self, "切换跟踪算法",
+            f"正在运行中。切换为 {tracker.upper()} 需要重启当前任务，是否继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            # 撤回 UI 选择
+            current = self.current_processor.tracker if self.current_processor and hasattr(self.current_processor, "tracker") else "bytetrack"
+            self.control_panel.tracker_changed.disconnect(self._on_tracker_changed)
+            self.control_panel.set_tracker(current)
+            self.control_panel.tracker_changed.connect(self._on_tracker_changed)
+            return
+        # 实时流：停掉再用新参数重启
+        if self.is_streaming:
+            url = self.control_panel.get_url() or 0
+            self._stop_stream()
+            self._start_stream(url)
+        elif self.is_processing and self.file_worker:
+            # 文件处理：取消并重启当前任务
+            self.file_worker.cancel()
+            QThreadPool.globalInstance().waitForDone(2000)
+            self._process_next_task()
+// 第21页
+        self.log_panel.append_info(f"跟踪算法已切换为: {tracker.upper()}")
+    @staticmethod
+    def _load_true_speeds(path: str):
+        """从 CSV 加载真实速度标定数据，格式：count,speed"""
+        if not path or not os.path.exists(path):
+            return None
+        try:
+            import csv
+            true_speeds = {}
+            with open(path, "r", encoding="utf-8") as f:
+                reader = csv.reader(f)
+                for row in reader:
+                    if len(row) >= 2:
+                        try:
+                            idx = int(row[0].strip())
+                            spd = float(row[1].strip())
+                            true_speeds[idx] = spd
+                        except ValueError:
+                            continue
+            return true_speeds if true_speeds else None
+        except Exception as e:
+            logging.getLogger().warning(f"加载真实速度标定文件失败: {e}")
+            return None
+    def _get_speed_config(self):
+        """构建车速检测的通用配置"""
+        cfg = {
+            "line_y_ratio": self.control_panel.get_line_ratio(),
+            "pixels_per_meter": self.control_panel.get_pixels_per_meter(),
+            "true_speeds": self._load_true_speeds(self.config.get("true_speeds_path", "")),
+            "tracker": self.control_panel.get_tracker(),
+        }
+        return cfg
+    def _setup_logging(self):
+        """将 Python 标准日志桥接到 GUI 日志面板"""
+        level_name = self.config.get("log_level", "INFO")
+        level = getattr(logging, level_name, logging.INFO)
+        handler = self.log_panel.get_handler(level=level)
+        root_logger = logging.getLogger()
+        root_logger.setLevel(level)
+        # 避免重复添加
+        for h in root_logger.handlers[:]:
+            if isinstance(h, type(handler)):
+                root_logger.removeHandler(h)
+        root_logger.addHandler(handler)
+    def _on_toggle_pause(self):
+        # 实时流暂停
+        if self.is_streaming and self.stream_worker:
+            if self.stream_worker.is_paused():
+                self.stream_worker.resume()
+                self.control_panel.set_paused(False)
+// 第22页
+                self.log_panel.append_info("实时流已继续")
+                self._set_status("实时流处理中...", "busy")
+            else:
+                self.stream_worker.pause()
+                self.control_panel.set_paused(True)
+                self.log_panel.append_info("实时流已暂停")
+                self._set_status("实时流已暂停", "ready")
+        # 文件处理暂停
+        elif self.is_processing and self.file_worker:
+            if self._file_paused:
+                self.file_worker.resume()
+                self._file_paused = False
+                self.control_panel.set_paused(False)
+                self.log_panel.append_info("文件处理已继续")
+                self._set_status("文件处理中...", "busy")
+            else:
+                self.file_worker.pause()
+                self._file_paused = True
+                self.control_panel.set_paused(True)
+                self.log_panel.append_info("文件处理已暂停")
+                self._set_status("文件处理已暂停", "ready")
+    def _open_settings(self):
+        dlg = SettingsDialog(self.config, self)
+        if dlg.exec() == SettingsDialog.DialogCode.Accepted:
+            self.log_panel.append_info("设置已保存")
+    def _show_about(self):
+        """弹出关于对话框"""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("关于")
+        dlg.setFixedSize(420, 320)
+        dlg.setStyleSheet("""
+            QDialog {
+                background-color: #ffffff;
+                border-radius: 12px;
+            }
+            QLabel {
+                color: #333333;
+            }
+            QLabel#title {
+                font-size: 18px;
+                font-weight: bold;
+                color: #07C160;
+            }
+            QLabel#version {
+                font-size: 12px;
+                color: #999999;
+            }
+            QLabel#author {
+                font-size: 14px;
+                color: #666666;
+// 第23页
+            }
+            QLabel#copy {
+                font-size: 11px;
+                color: #aaaaaa;
+            }
+        """)
+        layout = QHBoxLayout(dlg)
+        layout.setSpacing(20)
+        layout.setContentsMargins(24, 24, 24, 24)
+        # 左侧 Logo
+        logo_label = QLabel()
+        if os.path.exists("mydog.png"):
+            pixmap = QPixmap("mydog.png")
+            if not pixmap.isNull():
+                logo_label.setPixmap(pixmap.scaled(120, 120, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        logo_label.setFixedSize(120, 120)
+        layout.addWidget(logo_label)
+        # 右侧信息
+        info_layout = QVBoxLayout()
+        info_layout.setSpacing(6)
+        info_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        title = QLabel(version.APP_NAME)
+        title.setObjectName("title")
+        info_layout.addWidget(title)
+        version_label = QLabel(f"版本号：v{version.VERSION}")
+        version_label.setObjectName("version")
+        info_layout.addWidget(version_label)
+        info_layout.addSpacing(8)
+        author = QLabel(f"作者：{version.AUTHOR}")
+        author.setObjectName("author")
+        info_layout.addWidget(author)
+        email = QLabel(f"邮箱：{version.EMAIL}")
+        email.setObjectName("author")
+        info_layout.addWidget(email)
+        # 按钮行
+        btn_layout = QHBoxLayout()
+        copy_btn = QPushButton("复制邮箱")
+        copy_btn.setObjectName("primary")
+        copy_btn.setFixedWidth(90)
+        copy_btn.clicked.connect(lambda: (
+            QApplication.clipboard().setText(version.EMAIL),
+            QMessageBox.information(dlg, "提示", "邮箱已复制到剪贴板")
+        ))
+        btn_layout.addWidget(copy_btn)
+        update_btn = QPushButton("检查更新")
+        update_btn.setFixedWidth(90)
+        update_btn.clicked.connect(lambda: QMessageBox.information(dlg, "检查更新", "当前已是最新版本"))
+        btn_layout.addWidget(update_btn)
+        btn_layout.addStretch()
+        info_layout.addLayout(btn_layout)
+// 第24页
+        info_layout.addStretch()
+        # 版权信息
+        copy = QLabel(version.COPYRIGHT)
+        copy.setObjectName("copy")
+        info_layout.addWidget(copy)
+        layout.addLayout(info_layout)
+        dlg.exec()
+    # =====================================================
+    # 文件处理
+    # =====================================================
+    def _start_file_processing(self):
+        if self.is_streaming:
+            QMessageBox.warning(self, "提示", "请先停止当前视频流")
+            return
+        if self.is_processing:
+            QMessageBox.warning(self, "提示", "当前已有正在处理的任务")
+            return
+        files = self.control_panel.get_all_files()
+        if not files:
+            QMessageBox.warning(self, "提示", "请先在文件队列中添加文件")
+            return
+        self._task_queue = files
+        self._current_task_index = 0
+        self._process_next_task()
+    def _process_next_task(self):
+        """处理队列中的当前任务"""
+        if self._current_task_index >= len(self._task_queue):
+            # 全部完成
+            self.video_widget.hide_loading()
+            self.control_panel.set_status("全部完成")
+            self._set_status("全部完成", "ok")
+            self.log_panel.append_success(f"批量处理完成，共 {len(self._task_queue)} 个文件")
+            self._task_queue = []
+            self._current_task_index = -1
+            return
+        file_path = self._task_queue[self._current_task_index]
+        mode = self.control_panel.get_mode()
+        model_path = None
+        worker_config = {}
+        try:
+            if mode == "自定义模型":
+                model_path = self.config.get("custom_model_path")
+                if not model_path or not os.path.exists(model_path):
+                    model_path, _ = QFileDialog.getOpenFileName(
+                        self, "选择模型权重", "",
+                        "模型文件 (*.pt *.pth *.onnx *.h5 *.pb *.ckpt)"
+                    )
+                    if not model_path:
+                        self._on_worker_error("批量处理中断：未选择模型")
+                        return
+// 第25页
+                    self.config.set("custom_model_path", model_path)
+            elif mode == "车速检测":
+                model_path = self.control_panel.get_model_path() or self.config.get("speed_model_path", "yolo11n.pt")
+                worker_config = self._get_speed_config()
+        except Exception as e:
+            self.log_panel.append_error(f"初始化失败: {e}")
+            return
+        self.is_processing = True
+        self.control_panel.set_streaming(True)
+        self.control_panel.pause_btn.setEnabled(True)
+        self._file_paused = False
+        self.control_panel.set_paused(False)
+        self.control_panel.set_progress(0)
+        self.control_panel.set_status(f"处理中 ({self._current_task_index + 1}/{len(self._task_queue)})")
+        self._set_status(f"处理中 ({self._current_task_index + 1}/{len(self._task_queue)})", "busy")
+        self.control_panel.set_file_status(file_path, "processing")
+        self.log_panel.append_info(f"开始处理 [{self._current_task_index + 1}/{len(self._task_queue)}]: {os.path.basename(file_path)} [模式: {mode}]")
+        self.video_widget.show_loading("正在加载模型...")
+        self.file_worker = FileProcessorWorker(
+            file_path=file_path, mode=mode, model_path=model_path,
+            config=worker_config,
+            preview_interval=self.config.get("preview_update_interval", 5)
+        )
+        self.file_worker.signals.progress.connect(self.control_panel.set_progress)
+        self.file_worker.signals.frame_ready.connect(self.video_widget.set_frame)
+        self.file_worker.signals.stats.connect(self._on_worker_stats)
+        self.file_worker.signals.finished.connect(self._on_file_finished)
+        self.file_worker.signals.error.connect(self._on_worker_error)
+        self.file_worker.signals.log.connect(self.log_panel.append_info)
+        QThreadPool.globalInstance().start(self.file_worker)
+    def _on_file_finished(self, result):
+        self.is_processing = False
+        self.control_panel.set_streaming(False)
+        self.control_panel.pause_btn.setEnabled(False)
+        self.control_panel.set_paused(False)
+        self.control_panel.set_progress(100)
+        # 当前正在处理的文件标记为完成
+        if 0 <= self._current_task_index < len(self._task_queue):
+            current_path = self._task_queue[self._current_task_index]
+            if result is None:
+                self.control_panel.set_file_status(current_path, "pending")
+            else:
+                self.control_panel.set_file_status(current_path, "done")
+        if result is None:
+            self.log_panel.append_warning("处理已取消")
+            self._task_queue = []
+            self._current_task_index = -1
+            return
+        self.last_output = result
+        if isinstance(result, str):
+// 第26页
+            self.log_panel.append_success(f"视频已保存: {result}")
+        else:
+            self.log_panel.append_success("图片处理完成")
+            self.video_widget.set_frame(result)
+        # 自动处理下一个
+        self._current_task_index += 1
+        self._process_next_task()
+    # =====================================================
+    # 实时流处理
+    # =====================================================
+    def _start_stream(self, source):
+        if self.is_processing:
+            QMessageBox.warning(self, "提示", "请先停止当前文件处理")
+            return
+        if self.is_streaming:
+            QMessageBox.warning(self, "提示", "当前已有正在运行的视频流")
+            return
+        # 显示加载蒙层
+        self.video_widget.show_loading("正在连接视频流...")
+        mode = self.control_panel.get_mode()
+        model_path = None
+        processor_config = {}
+        try:
+            if mode == "自定义模型":
+                model_path = self.config.get("custom_model_path")
+                if not model_path or not os.path.exists(model_path):
+                    model_path, _ = QFileDialog.getOpenFileName(
+                        self, "选择模型权重", "",
+                        "模型文件 (*.pt *.pth *.onnx *.h5 *.pb *.ckpt)"
+                    )
+                    if not model_path:
+                        return
+                    self.config.set("custom_model_path", model_path)
+            elif mode == "车速检测":
+                model_path = self.control_panel.get_model_path() or self.config.get("speed_model_path", "yolo11n.pt")
+                processor_config = self._get_speed_config()
+        except Exception as e:
+            self.log_panel.append_error(f"初始化失败: {e}")
+            return
+        try:
+            self.current_processor = get_processor(mode, model_path=model_path, config=processor_config)
+        except Exception as e:
+            self.log_panel.append_error(f"创建处理器失败: {e}")
+            return
+        self.is_streaming = True
+        self.control_panel.set_streaming(True)
+        self._set_status("实时流处理中...", "busy")
+        self.log_panel.append_info(f"启动视频流: {source}")
+        # 连接跟踪统计回调
+        if self.current_processor and hasattr(self.current_processor, "on_tracking_stats"):
+// 第27页
+            self.current_processor.on_tracking_stats = self._on_tracking_stats
+        self.stream_worker = StreamWorker(source, self.current_processor)
+        self.stream_worker.frame_ready.connect(self._on_stream_frame)
+        self.stream_worker.stats.connect(self._on_worker_stats)
+        self.stream_worker.error.connect(self._on_worker_error)
+        self.stream_worker.stopped_signal.connect(self._on_stream_stopped)
+        self.stream_worker.log.connect(self.log_panel.append_info)
+        self.stream_worker.start()
+    def _on_stream_frame(self, frame, fps):
+        self.video_widget.set_frame(frame)
+        self.video_widget.hide_loading()
+        # 转发检测数据用于悬停查看
+        if self.current_processor and hasattr(self.current_processor, "last_detections"):
+            self.video_widget.update_detections(self.current_processor.last_detections)
+        self._update_fps_label(fps)
+        self.performance_panel.update_fps(fps)
+    def _on_tracking_stats(self, active, lost, idsw, total_ids):
+        self.track_stats_label.setText(
+            f"Active: {active} | Lost: {lost} | IDSW: {idsw}"
+        )
+    def _stop_stream(self):
+        if self.stream_worker is not None:
+            self.stream_worker.stop()
+            self.stream_worker = None
+        if self.current_processor and hasattr(self.current_processor, "generate_report"):
+            try:
+                self.current_processor.generate_report()
+                self.log_panel.append_info("报告已生成到 report/ 目录")
+            except Exception as e:
+                self.log_panel.append_warning(f"生成报告失败: {e}")
+        self.is_streaming = False
+        self.control_panel.set_streaming(False)
+        self._set_status("就绪", "ready")
+        self._update_fps_label(None)
+        self.track_stats_label.setText("Active: -- | Lost: -- | IDSW: --")
+        self.log_panel.append_info("视频流已停止")
+    def _on_stream_stopped(self):
+        if self.is_streaming:
+            self.is_streaming = False
+            self.control_panel.set_streaming(False)
+            self._set_status("就绪", "ready")
+            self._update_fps_label(None)
+    # =====================================================
+    # 结果保存与错误处理
+    # =====================================================
+    def _save_result(self):
+        if self.last_output is None:
+            QMessageBox.warning(self, "提示", "暂无处理结果")
+            return
+        try:
+// 第28页
+            if isinstance(self.last_output, str):
+                save_path, _ = QFileDialog.getSaveFileName(
+                    self, "保存视频", self.last_output,
+                    "MP4 (*.mp4);;AVI (*.avi)"
+                )
+                if save_path:
+                    shutil.copy(self.last_output, save_path)
+                    self.log_panel.append_success(f"视频已复制到: {save_path}")
+            else:
+                save_path, _ = QFileDialog.getSaveFileName(
+                    self, "保存图片", "result.png",
+                    "PNG (*.png);;JPEG (*.jpg)"
+                )
+                if save_path:
+                    cv2.imwrite(save_path, self.last_output)
+                    self.log_panel.append_success(f"图片已保存: {save_path}")
+        except Exception as e:
+            self.log_panel.append_error(f"保存失败: {e}")
+            show_error(
+                "保存失败",
+                "无法保存处理结果到指定位置。请检查文件路径和磁盘空间。",
+                f"详细错误信息：\n{type(e).__name__}: {e}",
+                self
+            )
+    def _on_worker_error(self, error_msg):
+        # 当前任务标记失败
+        if 0 <= self._current_task_index < len(self._task_queue):
+            self.control_panel.set_file_status(
+                self._task_queue[self._current_task_index], "failed"
+            )
+        self.is_processing = False
+        self.is_streaming = False
+        self.control_panel.set_streaming(False)
+        self.control_panel.pause_btn.setEnabled(False)
+        self.control_panel.set_paused(False)
+        self._set_status("错误", "error")
+        self._update_fps_label(None)
+        self.video_widget.hide_loading()
+        self.log_panel.append_error(f"错误: {error_msg}")
+        # 友好错误对话框
+        show_error(
+            "处理失败",
+            "视频或图像处理过程中发生错误。可能是文件损坏、模型加载失败或内存不足。",
+            f"详细错误信息：\n{error_msg}",
+            self
+        )
+        # 出错时清空队列，避免无限循环
+        self._task_queue = []
+        self._current_task_index = -1
+    def _on_worker_stats(self, stats: dict):
+// 第29页
+        """接收性能统计并更新面板"""
+        infer_ms = stats.get("infer_ms")
+        if infer_ms is not None:
+            self.performance_panel.update_inference(infer_ms)
+        # 文件处理时也转发检测数据
+        if self.current_processor and hasattr(self.current_processor, "last_detections"):
+            self.video_widget.update_detections(self.current_processor.last_detections)
+    def _on_screenshot_taken(self, path: str):
+        """截图保存后的回调"""
+        self.log_panel.append_success(f"截图已保存: {path}")
+    def _on_video_fullscreen(self, fullscreen: bool):
+        """视频全屏状态切换"""
+        if fullscreen:
+            # 全屏时隐藏菜单栏、状态栏、控制面板
+            self.menuBar().hide()
+            self.status_bar.hide()
+            self.control_panel.hide()
+            self.right_splitter.setHandleWidth(0)
+            self.showFullScreen()
+        else:
+            self.menuBar().show()
+            self.status_bar.show()
+            self.control_panel.show()
+            self.right_splitter.setHandleWidth(3)
+            self.showNormal()
+    def _on_export_excel(self):
+        if self.current_processor and hasattr(self.current_processor, "export_excel"):
+            path, _ = QFileDialog.getSaveFileName(
+                self, "导出 Excel", "speed_estimation.xlsx",
+                "Excel (*.xlsx)"
+            )
+            if path:
+                try:
+                    self.current_processor.export_excel(path)
+                    self.log_panel.append_success(f"Excel 已导出: {path}")
+                except Exception as e:
+                    self.log_panel.append_error(f"导出 Excel 失败: {e}")
+                    show_error(
+                        "导出 Excel 失败",
+                        "无法将数据导出为 Excel 文件。请检查文件路径和写入权限。",
+                        f"详细错误信息：\n{type(e).__name__}: {e}",
+                        self
+                    )
+        else:
+            QMessageBox.warning(self, "提示", "当前模式不支持导出 Excel")
+    def _on_export_json(self):
+        if self.current_processor and hasattr(self.current_processor, "export_json"):
+            path, _ = QFileDialog.getSaveFileName(
+                self, "导出 JSON", "speed_estimation.json",
+                "JSON (*.json)"
+// 第30页
+            )
+            if path:
+                try:
+                    self.current_processor.export_json(path)
+                    self.log_panel.append_success(f"JSON 已导出: {path}")
+                except Exception as e:
+                    self.log_panel.append_error(f"导出 JSON 失败: {e}")
+                    show_error(
+                        "导出 JSON 失败",
+                        "无法将数据导出为 JSON 文件。请检查文件路径和写入权限。",
+                        f"详细错误信息：\n{type(e).__name__}: {e}",
+                        self
+                    )
+        else:
+            QMessageBox.warning(self, "提示", "当前模式不支持导出 JSON")
+    def _on_model_path_changed(self, path: str):
+        self.config.set("speed_model_path", path)
+# -*- coding: utf-8 -*-
+"""
+左侧控制面板
+包含模式切换、参数配置、批量文件队列与实时流（Tab 分流）、操作区
+"""
+import os
+import subprocess
+import sys
+from PyQt6.QtCore import pyqtSignal, Qt
+from PyQt6.QtGui import QAction, QKeySequence, QShortcut, QColor, QIcon
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QPushButton,
+    QComboBox, QProgressBar, QSlider, QDoubleSpinBox, QLineEdit, QFileDialog,
+    QListWidget, QListWidgetItem, QTabWidget, QMenu, QToolButton, QSizePolicy,
+    QStyle
+)
+from gui.theme import Color
+# 文件状态常量
+FILE_STATUS_PENDING = "pending"
+FILE_STATUS_PROCESSING = "processing"
+FILE_STATUS_DONE = "done"
+FILE_STATUS_FAILED = "failed"
+_STATUS_PREFIX = {
+    FILE_STATUS_PENDING: "○",
+    FILE_STATUS_PROCESSING: "▶",
+    FILE_STATUS_DONE: "✓",
+    FILE_STATUS_FAILED: "✗",
+}
+_STATUS_COLOR = {
+    FILE_STATUS_PENDING: Color.TEXT_MUTED,
+    FILE_STATUS_PROCESSING: Color.INFO,
+    FILE_STATUS_DONE: Color.PRIMARY,
+    FILE_STATUS_FAILED: Color.ERROR,

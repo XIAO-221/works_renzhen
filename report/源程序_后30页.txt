@@ -1,0 +1,1530 @@
+// 第1页
+QTabBar::tab:hover:!selected {{
+    color: {Color.PRIMARY};
+}}
+/* Dock 标题 */
+QDockWidget::title {{
+    background-color: {Color.BG_CARD};
+    padding: 8px;
+    border-bottom: 1px solid {Color.BORDER};
+}}
+QDockWidget::close-button, QDockWidget::float-button {{
+    background-color: transparent;
+    border-radius: 4px;
+    padding: 2px;
+}}
+QDockWidget::close-button:hover, QDockWidget::float-button:hover {{
+    background-color: {Color.PRIMARY_BG};
+}}
+/* 表格 */
+QTableWidget, QTableView {{
+    background-color: {Color.BG_CARD};
+    border: 1px solid {Color.BORDER};
+    border-radius: 8px;
+    gridline-color: {Color.BORDER_LIGHT};
+}}
+QTableWidget::item:selected, QTableView::item:selected {{
+    background-color: {Color.PRIMARY_BG};
+    color: {Color.PRIMARY};
+}}
+QHeaderView::section {{
+    background-color: #fafafa;
+    border: none;
+    border-bottom: 1px solid {Color.BORDER};
+    padding: 8px;
+    font-weight: bold;
+}}
+/* 列表 */
+QListWidget {{
+    background-color: {Color.BG_CARD};
+    border: 1px solid {Color.BORDER};
+    border-radius: 6px;
+}}
+QListWidget::item {{
+    padding: 4px 6px;
+}}
+QListWidget::item:selected {{
+    background-color: {Color.PRIMARY_BG};
+    color: {Color.PRIMARY};
+}}
+/* 滚动条 */
+QScrollBar:vertical {{
+// 第2页
+    background-color: transparent;
+    width: 8px;
+    border-radius: 4px;
+}}
+QScrollBar::handle:vertical {{
+    background-color: #c0c0c0;
+    border-radius: 4px;
+    min-height: 30px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background-color: #a0a0a0;
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
+"""
+# 兼容旧引用：模块加载时构建一次默认样式
+WECHAT_STYLE = build_stylesheet()
+# -*- coding: utf-8 -*-
+"""
+主题与设计令牌
+集中管理颜色、字号、间距，避免硬编码散落各处
+"""
+class Color:
+    PRIMARY = "#07C160"
+    PRIMARY_HOVER = "#06ad56"
+    PRIMARY_PRESSED = "#05964b"
+    PRIMARY_DISABLED = "#a8e6c5"
+    PRIMARY_BG = "#e6f7ed"
+    SUCCESS = "#4ec9b0"
+    WARNING = "#ffcc00"
+    ERROR = "#ff4444"
+    INFO = "#1976D2"
+    TEXT_PRIMARY = "#333333"
+    TEXT_SECONDARY = "#666666"
+    TEXT_MUTED = "#999999"
+    TEXT_DISABLED = "#bfbfbf"
+    BG_APP = "#f5f5f5"
+    BG_CARD = "#ffffff"
+    BG_DARK = "#1e1e1e"
+    BG_HOVER = "#f5f5f5"
+    BORDER = "#e0e0e0"
+    BORDER_INPUT = "#d9d9d9"
+    BORDER_LIGHT = "#f0f0f0"
+class FontSize:
+    SMALL = 11
+    BODY = 13
+    SUBTITLE = 14
+    TITLE = 16
+    LARGE = 18
+// 第3页
+class Spacing:
+    XS = 4
+    SM = 6
+    MD = 10
+    LG = 16
+    XL = 24
+_scale = 1.0
+def set_scale(scale: float):
+    """全局界面缩放因子，影响字体大小"""
+    global _scale
+    _scale = max(0.8, min(2.0, scale))
+def get_scale() -> float:
+    return _scale
+def fs(size: int) -> int:
+    """带缩放的字号"""
+    return max(8, int(size * _scale))
+# -*- coding: utf-8 -*-
+"""
+模型管理页面
+列出、添加、删除本地模型文件
+"""
+import os
+from datetime import datetime
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
+    QPushButton, QFileDialog, QAbstractItemView, QMessageBox, QLabel
+)
+class ModelManagerPage(QWidget):
+    def __init__(self, config, parent=None):
+        super().__init__(parent)
+        self.config = config
+        self._setup_ui()
+        self.refresh()
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        # 标题
+        title = QLabel("模型库管理")
+        title.setStyleSheet("font-size: 16px; font-weight: bold; color: #333;")
+        layout.addWidget(title)
+        # 工具栏
+        toolbar = QHBoxLayout()
+        self.add_btn = QPushButton("添加模型")
+        self.del_btn = QPushButton("删除选中")
+        self.refresh_btn = QPushButton("刷新列表")
+        self.add_btn.setObjectName("primary")
+        toolbar.addWidget(self.add_btn)
+        toolbar.addWidget(self.del_btn)
+        toolbar.addStretch()
+// 第4页
+        toolbar.addWidget(self.refresh_btn)
+        layout.addLayout(toolbar)
+        # 模型列表
+        self.table = QTableWidget()
+        self.table.setColumnCount(4)
+        self.table.setHorizontalHeaderLabels(["模型名称", "路径", "大小", "修改时间"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.verticalHeader().setVisible(False)
+        layout.addWidget(self.table)
+        self.add_btn.clicked.connect(self._add_model)
+        self.del_btn.clicked.connect(self._delete_model)
+        self.refresh_btn.clicked.connect(self.refresh)
+    def refresh(self):
+        self.table.setRowCount(0)
+        models = self._scan_models()
+        for row, info in enumerate(models):
+            self.table.insertRow(row)
+            self.table.setItem(row, 0, QTableWidgetItem(info["name"]))
+            self.table.setItem(row, 1, QTableWidgetItem(info["path"]))
+            self.table.setItem(row, 2, QTableWidgetItem(info["size"]))
+            self.table.setItem(row, 3, QTableWidgetItem(info["mtime"]))
+        self.table.resizeColumnsToContents()
+    def _scan_models(self):
+        models = []
+        # 默认模型
+        default_path = self.config.get("speed_model_path", "yolo11n.pt")
+        if os.path.exists(default_path):
+            models.append(self._get_file_info(default_path))
+        # 自定义模型列表
+        for path in self.config.get("custom_models", []):
+            if os.path.exists(path):
+                models.append(self._get_file_info(path))
+        # 扫描 model_dir 目录
+        model_dir = self.config.get("model_dir", "models")
+        if os.path.isdir(model_dir):
+            for name in os.listdir(model_dir):
+                if name.endswith((".pt", ".pth", ".onnx")):
+                    models.append(self._get_file_info(os.path.join(model_dir, name)))
+        # 去重
+        seen = set()
+        unique = []
+        for m in models:
+            if m["path"] not in seen:
+                seen.add(m["path"])
+                unique.append(m)
+        return unique
+    @staticmethod
+    def _get_file_info(path: str):
+// 第5页
+        stat = os.stat(path)
+        size = stat.st_size
+        if size < 1024 * 1024:
+            size_str = f"{size / 1024:.1f} KB"
+        else:
+            size_str = f"{size / (1024 * 1024):.1f} MB"
+        mtime = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M")
+        return {
+            "name": os.path.basename(path),
+            "path": path,
+            "size": size_str,
+            "mtime": mtime,
+        }
+    def _add_model(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "选择模型文件", "",
+            "模型权重 (*.pt *.pth *.onnx)"
+        )
+        if not paths:
+            return
+        custom = list(self.config.get("custom_models", []))
+        changed = False
+        for p in paths:
+            if p not in custom:
+                custom.append(p)
+                changed = True
+        if changed:
+            self.config.set("custom_models", custom)
+            self.config.save()
+            self.refresh()
+    def _delete_model(self):
+        row = self.table.currentRow()
+        if row < 0:
+            QMessageBox.warning(self, "提示", "请先选择要删除的模型")
+            return
+        path = self.table.item(row, 1).text()
+        reply = QMessageBox.question(
+            self, "确认删除", f"确定从列表中移除该模型吗？\n{path}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            custom = list(self.config.get("custom_models", []))
+            if path in custom:
+                custom.remove(path)
+                self.config.set("custom_models", custom)
+                self.config.save()
+            self.refresh()
+# -*- coding: utf-8 -*-
+"""
+设置对话框
+// 第6页
+高级配置：模型路径、输出目录、日志级别、界面缩放
+"""
+import os
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QLineEdit,
+    QPushButton, QComboBox, QFileDialog, QDialogButtonBox, QSlider
+)
+from gui.theme import Color, FontSize, get_scale, set_scale
+from gui.styles import build_stylesheet
+class SettingsDialog(QDialog):
+    """系统设置对话框"""
+    def __init__(self, config, parent=None):
+        super().__init__(parent)
+        self.config = config
+        self.setWindowTitle("系统设置")
+        self.setFixedSize(520, 340)
+        self._setup_ui()
+        self._load_values()
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        form = QFormLayout()
+        form.setSpacing(10)
+        # 界面缩放
+        scale_layout = QHBoxLayout()
+        self.scale_slider = QSlider(Qt.Orientation.Horizontal)
+        self.scale_slider.setRange(80, 200)
+        self.scale_slider.setValue(int(get_scale() * 100))
+        self.scale_label = QLabel(f"{self.scale_slider.value()}%")
+        self.scale_label.setFixedWidth(50)
+        self.scale_label.setStyleSheet(f"font-weight: bold; color: {Color.PRIMARY};")
+        self.scale_slider.valueChanged.connect(
+            lambda v: self.scale_label.setText(f"{v}%")
+        )
+        scale_layout.addWidget(self.scale_slider)
+        scale_layout.addWidget(self.scale_label)
+        form.addRow("界面缩放:", scale_layout)
+        # 默认模型路径
+        model_layout = QHBoxLayout()
+        self.model_edit = QLineEdit()
+        model_layout.addWidget(self.model_edit)
+        model_btn = QPushButton("浏览...")
+        model_btn.clicked.connect(self._browse_model)
+        model_layout.addWidget(model_btn)
+        form.addRow("默认模型路径:", model_layout)
+        # 自定义模型路径
+        custom_layout = QHBoxLayout()
+        self.custom_edit = QLineEdit()
+        custom_layout.addWidget(self.custom_edit)
+// 第7页
+        custom_btn = QPushButton("浏览...")
+        custom_btn.clicked.connect(self._browse_custom_model)
+        custom_layout.addWidget(custom_btn)
+        form.addRow("自定义模型路径:", custom_layout)
+        # 输出目录
+        out_layout = QHBoxLayout()
+        self.out_edit = QLineEdit()
+        out_layout.addWidget(self.out_edit)
+        out_btn = QPushButton("浏览...")
+        out_btn.clicked.connect(self._browse_output)
+        out_layout.addWidget(out_btn)
+        form.addRow("输出目录:", out_layout)
+        # 真实速度标定文件
+        truth_layout = QHBoxLayout()
+        self.truth_edit = QLineEdit()
+        self.truth_edit.setPlaceholderText("可选：CSV 文件包含真实速度用于评估")
+        truth_layout.addWidget(self.truth_edit)
+        truth_btn = QPushButton("浏览...")
+        truth_btn.clicked.connect(self._browse_truth)
+        truth_layout.addWidget(truth_btn)
+        form.addRow("真实速度标定:", truth_layout)
+        # 日志级别
+        self.log_combo = QComboBox()
+        self.log_combo.addItems(["DEBUG", "INFO", "WARNING", "ERROR"])
+        form.addRow("日志级别:", self.log_combo)
+        layout.addLayout(form)
+        layout.addStretch()
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._on_accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+    def _browse_model(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择默认模型", "", "模型 (*.pt *.pth *.onnx)")
+        if path:
+            self.model_edit.setText(path)
+    def _browse_custom_model(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择自定义模型", "", "模型 (*.pt *.pth *.onnx)")
+        if path:
+            self.custom_edit.setText(path)
+    def _browse_output(self):
+        path = QFileDialog.getExistingDirectory(self, "选择输出目录")
+        if path:
+            self.out_edit.setText(path)
+    def _browse_truth(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择真实速度标定文件", "", "CSV (*.csv)"
+        )
+        if path:
+// 第8页
+            self.truth_edit.setText(path)
+    def _load_values(self):
+        self.model_edit.setText(self.config.get("model_path", "yolo11n.pt"))
+        self.custom_edit.setText(self.config.get("custom_model_path", ""))
+        self.out_edit.setText(self.config.get("output_dir", "."))
+        self.truth_edit.setText(self.config.get("true_speeds_path", ""))
+        idx = self.log_combo.findText(self.config.get("log_level", "INFO"))
+        if idx >= 0:
+            self.log_combo.setCurrentIndex(idx)
+    def _on_accept(self):
+        # 保存缩放比例
+        scale = self.scale_slider.value() / 100.0
+        set_scale(scale)
+        self.config.set("ui_scale", scale)
+        self.config.set("model_path", self.model_edit.text())
+        self.config.set("custom_model_path", self.custom_edit.text())
+        self.config.set("output_dir", self.out_edit.text())
+        self.config.set("true_speeds_path", self.truth_edit.text())
+        self.config.set("log_level", self.log_combo.currentText())
+        self.config.save()
+        # 重构样式表并应用到全局
+        app = self.window().windowHandle()
+        if self.parent():
+            from PyQt6.QtWidgets import QApplication
+            QApplication.instance().setStyleSheet(build_stylesheet())
+        self.accept()
+# -*- coding: utf-8 -*-
+"""
+实时性能监控面板
+FPS 曲线、CPU/GPU 占用率、推理耗时柱状图
+"""
+import time
+from collections import deque
+import psutil
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
+from gui.theme import Color
+try:
+    import pyqtgraph as pg
+    pg.setConfigOptions(antialias=True)
+except ImportError:
+    pg = None
+try:
+    import GPUtil
+except ImportError:
+    GPUtil = None
+class PerformancePanel(QWidget):
+    """
+    可折叠的性能监控面板
+    内部使用 pyqtgraph 绘制实时曲线和柱状图
+// 第9页
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._fps_history = deque(maxlen=60)      # 最近 60 秒 FPS
+        self._infer_history = deque(maxlen=60)    # 最近 60 帧推理耗时(ms)
+        self._cpu_history = deque(maxlen=60)      # 最近 60 秒 CPU 占用
+        self._gpu_history = deque(maxlen=60)      # 最近 60 秒 GPU 占用
+        self._start_time = time.time()
+        self._has_gpu = GPUtil is not None
+        self._setup_ui()
+        self._setup_timers()
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(6)
+        layout.setContentsMargins(8, 8, 8, 8)
+        if pg is None:
+            layout.addWidget(
+                QLabel("pyqtgraph 未安装，性能监控不可用\npip install pyqtgraph")
+            )
+            return
+        # 标题行 + 实时数值
+        title_layout = QHBoxLayout()
+        title_layout.addWidget(QLabel("实时性能监控"))
+        self.fps_label = QLabel("FPS: --")
+        self.infer_label = QLabel("推理: -- ms")
+        self.cpu_label = QLabel("CPU: --")
+        self.gpu_label = QLabel("GPU: --" if self._has_gpu else "GPU: N/A")
+        if not self._has_gpu:
+            self.gpu_label.setToolTip("安装 gputil 后可显示 GPU 占用：pip install gputil")
+        title_layout.addStretch()
+        title_layout.addWidget(self.fps_label)
+        title_layout.addWidget(self.infer_label)
+        title_layout.addWidget(self.cpu_label)
+        title_layout.addWidget(self.gpu_label)
+        layout.addLayout(title_layout)
+        # 图表区域
+        self.plot_widget = pg.GraphicsLayoutWidget()
+        layout.addWidget(self.plot_widget, 1)
+        # 第一行：FPS 曲线 + 推理耗时柱状图
+        self.fps_plot = self.plot_widget.addPlot(title="FPS (最近60秒)")
+        self.fps_plot.setMenuEnabled(False)
+        self.fps_plot.setMouseEnabled(x=False, y=False)
+        self.fps_plot.setYRange(0, 60)
+        self.fps_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.fps_curve = self.fps_plot.plot(
+            pen=pg.mkPen(color="#07C160", width=2)
+        )
+        self.plot_widget.nextColumn()
+        self.infer_plot = self.plot_widget.addPlot(
+            title="推理耗时 ms (最近60帧)"
+// 第10页
+        )
+        self.infer_plot.setMenuEnabled(False)
+        self.infer_plot.setMouseEnabled(x=False, y=False)
+        self.infer_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.infer_bar = pg.BarGraphItem(
+            x=list(range(60)), height=[0] * 60, width=0.8,
+            brush=pg.mkBrush("#2196F3")
+        )
+        self.infer_plot.addItem(self.infer_bar)
+        # 第二行：CPU/GPU 占用
+        self.plot_widget.nextRow()
+        self.cpu_plot = self.plot_widget.addPlot(title="CPU 占用 %")
+        self.cpu_plot.setMenuEnabled(False)
+        self.cpu_plot.setMouseEnabled(x=False, y=False)
+        self.cpu_plot.setYRange(0, 100)
+        self.cpu_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.cpu_curve = self.cpu_plot.plot(
+            pen=pg.mkPen(color="#FF9800", width=2)
+        )
+        self.plot_widget.nextColumn()
+        if self._has_gpu:
+            self.gpu_plot = self.plot_widget.addPlot(title="GPU 占用 %")
+            self.gpu_plot.setMenuEnabled(False)
+            self.gpu_plot.setMouseEnabled(x=False, y=False)
+            self.gpu_plot.setYRange(0, 100)
+            self.gpu_plot.showGrid(x=True, y=True, alpha=0.3)
+            self.gpu_curve = self.gpu_plot.plot(
+                pen=pg.mkPen(color="#9C27B0", width=2)
+            )
+        else:
+            self.gpu_plot = None
+    def _setup_timers(self):
+        # 每秒更新一次系统监控（CPU/GPU）
+        if pg is None:
+            return
+        self.sys_timer = QTimer(self)
+        self.sys_timer.timeout.connect(self._update_sys_stats)
+        self.sys_timer.start(1000)
+    def _update_sys_stats(self):
+        """每秒采样系统资源"""
+        # 防御：若 UI 未初始化则不执行
+        if not hasattr(self, "cpu_label"):
+            return
+        cpu = psutil.cpu_percent(interval=None)
+        self._cpu_history.append(cpu)
+        self.cpu_label.setText(f"CPU: {cpu:.0f}%")
+        # CPU 阈值：<60% 绿，60-80% 黄，>80% 红
+        if cpu < 60:
+            self.cpu_label.setObjectName("metricGood")
+        elif cpu < 80:
+// 第11页
+            self.cpu_label.setObjectName("metricWarn")
+        else:
+            self.cpu_label.setObjectName("metricBad")
+        self.cpu_label.style().unpolish(self.cpu_label)
+        self.cpu_label.style().polish(self.cpu_label)
+        if self._has_gpu:
+            try:
+                gpus = GPUtil.getGPUs()
+                if gpus:
+                    gpu = gpus[0].load * 100
+                    self._gpu_history.append(gpu)
+                    self.gpu_label.setText(f"GPU: {gpu:.0f}%")
+                    # GPU 阈值：<70% 绿，70-90% 黄，>90% 红
+                    if gpu < 70:
+                        self.gpu_label.setObjectName("metricGood")
+                    elif gpu < 90:
+                        self.gpu_label.setObjectName("metricWarn")
+                    else:
+                        self.gpu_label.setObjectName("metricBad")
+                    self.gpu_label.style().unpolish(self.gpu_label)
+                    self.gpu_label.style().polish(self.gpu_label)
+                else:
+                    self._gpu_history.append(0)
+            except Exception:
+                self._gpu_history.append(0)
+        else:
+            self._gpu_history.append(0)
+        self._redraw_plots()
+    def update_fps(self, fps: float):
+        """由外部调用：更新当前 FPS"""
+        self._fps_history.append(fps)
+        self.fps_label.setText(f"FPS: {fps:.1f}")
+        # 阈值染色：>=20 绿，10-20 黄，<10 红
+        if fps >= 20:
+            self.fps_label.setObjectName("metricGood")
+        elif fps >= 10:
+            self.fps_label.setObjectName("metricWarn")
+        else:
+            self.fps_label.setObjectName("metricBad")
+        self.fps_label.style().unpolish(self.fps_label)
+        self.fps_label.style().polish(self.fps_label)
+    def update_inference(self, infer_ms: float):
+        """由外部调用：更新最近一帧推理耗时"""
+        self._infer_history.append(infer_ms)
+        self.infer_label.setText(f"推理: {infer_ms:.1f} ms")
+        # 阈值染色：<30ms 绿，30-50ms 黄，>50ms 红
+        if infer_ms < 30:
+            self.infer_label.setObjectName("metricGood")
+        elif infer_ms < 50:
+            self.infer_label.setObjectName("metricWarn")
+// 第12页
+        else:
+            self.infer_label.setObjectName("metricBad")
+        self.infer_label.style().unpolish(self.infer_label)
+        self.infer_label.style().polish(self.infer_label)
+    def _redraw_plots(self):
+        """重绘所有图表"""
+        if pg is None:
+            return
+        # FPS 曲线
+        if self._fps_history:
+            x = list(range(len(self._fps_history)))
+            self.fps_curve.setData(x, list(self._fps_history))
+            self.fps_plot.setXRange(0, 60)
+        # 推理耗时柱状图
+        if self._infer_history:
+            h = list(self._infer_history)
+            x = list(range(len(h)))
+            self.infer_bar.setOpts(x=x, height=h)
+            self.infer_plot.setXRange(-1, 60)
+            max_h = max(h) if max(h) > 0 else 100
+            self.infer_plot.setYRange(0, max_h * 1.2)
+        # CPU
+        if self._cpu_history:
+            x = list(range(len(self._cpu_history)))
+            self.cpu_curve.setData(x, list(self._cpu_history))
+            self.cpu_plot.setXRange(0, 60)
+        # 去掉 _gpu_plot 前面的下划线，_gpu_history 按需检查
+        if self.gpu_plot and self._gpu_history:
+            x = list(range(len(self._gpu_history)))
+            self.gpu_curve.setData(x, list(self._gpu_history))
+            self.gpu_plot.setXRange(0, 60)
+# -*- coding: utf-8 -*-
+"""
+数据报表页面
+查看历史检测报告、日志、分析图表
+"""
+import csv
+import os
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QPixmap
+from PyQt6.QtWidgets import (
+    QWidget, QHBoxLayout, QVBoxLayout, QListWidget, QListWidgetItem,
+    QLabel, QPlainTextEdit, QTableWidget, QTableWidgetItem, QMessageBox,
+    QAbstractItemView, QPushButton, QComboBox
+)
+from gui.theme import Color, FontSize
+class ReportPage(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._project_dir = os.path.abspath(
+// 第13页
+            os.path.join(os.path.dirname(__file__), "..")
+        )
+        self._current_path = None
+        self._setup_ui()
+        self.refresh()
+    def _setup_ui(self):
+        layout = QHBoxLayout(self)
+        layout.setSpacing(12)
+        layout.setContentsMargins(16, 16, 16, 16)
+        # ---------- 左侧文件列表 ----------
+        left_layout = QVBoxLayout()
+        left_layout.setSpacing(8)
+        # 标题
+        title_label = QLabel("历史报表")
+        title_label.setStyleSheet(f"font-size: {FontSize.TITLE}px; font-weight: bold; color: {Color.TEXT_PRIMARY};")
+        left_layout.addWidget(title_label)
+        # 类型过滤
+        filter_layout = QHBoxLayout()
+        filter_layout.addWidget(QLabel("类型:"))
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItems(["全部", "图片", "文本", "CSV"])
+        self.filter_combo.currentTextChanged.connect(self.refresh)
+        filter_layout.addWidget(self.filter_combo)
+        left_layout.addLayout(filter_layout)
+        self.file_list = QListWidget()
+        left_layout.addWidget(self.file_list)
+        # 左侧工具栏
+        toolbar = QHBoxLayout()
+        self.open_dir_btn = QPushButton("打开文件夹")
+        self.del_btn = QPushButton("删除")
+        self.refresh_btn = QPushButton("刷新")
+        toolbar.addWidget(self.open_dir_btn)
+        toolbar.addWidget(self.del_btn)
+        toolbar.addStretch()
+        toolbar.addWidget(self.refresh_btn)
+        left_layout.addLayout(toolbar)
+        left_widget = QWidget()
+        left_widget.setLayout(left_layout)
+        left_widget.setFixedWidth(280)
+        layout.addWidget(left_widget)
+        # ---------- 右侧预览区 ----------
+        right_layout = QVBoxLayout()
+        right_layout.setSpacing(8)
+        self.preview_title = QLabel("请选择文件")
+        self.preview_title.setStyleSheet(
+            f"font-weight: bold; font-size: {FontSize.TITLE}px; color: {Color.TEXT_PRIMARY};"
+        )
+        right_layout.addWidget(self.preview_title)
+        # 图片预览
+        self.image_preview = QLabel()
+// 第14页
+        self.image_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image_preview.setMinimumHeight(300)
+        self.image_preview.setStyleSheet(
+            f"background-color: {Color.BG_DARK}; border-radius: 8px; color: {Color.TEXT_MUTED};"
+        )
+        right_layout.addWidget(self.image_preview, 1)
+        # 文本预览
+        self.text_preview = QPlainTextEdit()
+        self.text_preview.setReadOnly(True)
+        self.text_preview.setStyleSheet(f"""
+            QPlainTextEdit {{
+                background-color: {Color.BG_CARD};
+                border: 1px solid {Color.BORDER};
+                border-radius: 8px;
+                padding: 8px;
+                color: {Color.TEXT_PRIMARY};
+                font-family: 'Consolas', 'Courier New', monospace;
+                font-size: {FontSize.BODY}px;
+            }}
+        """)
+        self.text_preview.hide()
+        right_layout.addWidget(self.text_preview, 1)
+        # CSV 表格预览
+        self.csv_preview = QTableWidget()
+        self.csv_preview.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.csv_preview.setAlternatingRowColors(True)
+        self.csv_preview.hide()
+        right_layout.addWidget(self.csv_preview, 1)
+        # 空状态提示
+        self.empty_label = QLabel("暂无预览内容\n请在左侧选择文件")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: {FontSize.SUBTITLE}px;")
+        right_layout.addWidget(self.empty_label, 1)
+        layout.addLayout(right_layout, 1)
+        # ---------- 信号连接 ----------
+        self.file_list.itemClicked.connect(self._on_file_selected)
+        self.refresh_btn.clicked.connect(self.refresh)
+        self.open_dir_btn.clicked.connect(self._open_current_dir)
+        self.del_btn.clicked.connect(self._delete_current_file)
+    def _report_dir(self):
+        return os.path.join(self._project_dir, "report")
+    def refresh(self):
+        self.file_list.clear()
+        filter_text = self.filter_combo.currentText()
+        items = []
+        # report 目录下的文件
+        report_dir = self._report_dir()
+        if os.path.isdir(report_dir):
+// 第15页
+            for name in os.listdir(report_dir):
+                full = os.path.join(report_dir, name)
+                if os.path.isdir(full):
+                    continue
+                if self._match_filter(name, filter_text):
+                    items.append((os.path.getmtime(full), name, full))
+        # 根目录下的日志文件
+        for log_name in ["speed_estimation_log.csv", "speed_estimation_log.txt"]:
+            log_path = os.path.join(self._project_dir, log_name)
+            if os.path.exists(log_path) and self._match_filter(
+                log_name, filter_text
+            ):
+                items.append((os.path.getmtime(log_path), log_name, log_path))
+        # 按修改时间倒序
+        items.sort(key=lambda x: x[0], reverse=True)
+        for _, name, full in items:
+            item = QListWidgetItem(name)
+            item.setData(Qt.ItemDataRole.UserRole, full)
+            ext = os.path.splitext(name)[1].lower()
+            # 按文件类型着色
+            if ext in (".png", ".jpg", ".jpeg", ".bmp"):
+                item.setForeground(Qt.GlobalColor.darkGreen)
+            elif ext == ".csv":
+                item.setForeground(Qt.GlobalColor.darkBlue)
+            elif ext == ".txt":
+                item.setForeground(Qt.GlobalColor.darkGray)
+            self.file_list.addItem(item)
+        if not items:
+            tip = QListWidgetItem("暂无报表文件")
+            tip.setFlags(tip.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            tip.setForeground(Qt.GlobalColor.gray)
+            self.file_list.addItem(tip)
+        # 尝试恢复上一次的选中状态
+        if self._current_path:
+            for i in range(self.file_list.count()):
+                item = self.file_list.item(i)
+                if item.data(Qt.ItemDataRole.UserRole) == self._current_path:
+                    self.file_list.setCurrentItem(item)
+                    self._on_file_selected(item)
+                    break
+    @staticmethod
+    def _match_filter(name: str, filter_text: str) -> bool:
+        if filter_text == "全部":
+            return True
+        ext = os.path.splitext(name)[1].lower()
+        mapping = {
+            "图片": (".png", ".jpg", ".jpeg", ".bmp", ".gif"),
+            "文本": (".txt", ".md", ".log"),
+            "CSV": (".csv",),
+        }
+// 第16页
+        return ext in mapping.get(filter_text, ())
+    def _on_file_selected(self, item: QListWidgetItem):
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if not path or not os.path.exists(path):
+            return
+        self._current_path = path
+        self.preview_title.setText(os.path.basename(path))
+        ext = os.path.splitext(path)[1].lower()
+        # 先隐藏所有预览组件
+        self.image_preview.hide()
+        self.text_preview.hide()
+        self.csv_preview.hide()
+        self.empty_label.hide()
+        if ext in (".png", ".jpg", ".jpeg", ".bmp", ".gif"):
+            self.image_preview.show()
+            self._load_image(path)
+        elif ext == ".csv":
+            self.csv_preview.show()
+            self._load_csv(path)
+        elif ext in (".txt", ".md", ".log"):
+            self.text_preview.show()
+            self._load_text(path)
+        else:
+            # 未知类型尝试按文本读取
+            self.text_preview.show()
+            self._load_text(path, errors="ignore")
+    def _load_image(self, path: str):
+        pixmap = QPixmap(path)
+        if pixmap.isNull():
+            self.image_preview.setText("无法加载图片")
+            return
+        scaled = pixmap.scaled(
+            self.image_preview.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.FastTransformation,
+        )
+        self.image_preview.setPixmap(scaled)
+    def _load_text(self, path: str, errors="strict"):
+        try:
+            with open(path, "r", encoding="utf-8", errors=errors) as f:
+                self.text_preview.setPlainText(f.read())
+        except Exception as e:
+            self.text_preview.setPlainText(f"读取失败: {e}")
+    def _load_csv(self, path: str):
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as f:
+                reader = csv.reader(f)
+                rows = list(reader)
+            if not rows:
+                self.csv_preview.setRowCount(0)
+// 第17页
+                self.csv_preview.setColumnCount(0)
+                return
+            # 安全刷新表格：先清空内容再设置行列
+            self.csv_preview.clearContents()
+            self.csv_preview.setRowCount(0)
+            self.csv_preview.setColumnCount(len(rows[0]))
+            self.csv_preview.setHorizontalHeaderLabels(rows[0])
+            self.csv_preview.setRowCount(len(rows) - 1)
+            for i, row in enumerate(rows[1:]):
+                for j, val in enumerate(row):
+                    self.csv_preview.setItem(i, j, QTableWidgetItem(val))
+            self.csv_preview.resizeColumnsToContents()
+        except Exception as e:
+            self.csv_preview.clearContents()
+            self.csv_preview.setRowCount(1)
+            self.csv_preview.setColumnCount(1)
+            self.csv_preview.setItem(0, 0, QTableWidgetItem(f"读取失败: {e}"))
+    def _open_current_dir(self):
+        path = self._current_path or self._report_dir()
+        dir_path = (
+            os.path.dirname(path) if os.path.isfile(path) else path
+        )
+        if os.path.isdir(dir_path):
+            os.startfile(dir_path)
+    def _delete_current_file(self):
+        if not self._current_path or not os.path.exists(self._current_path):
+            QMessageBox.warning(self, "提示", "请先选择要删除的文件")
+            return
+        reply = QMessageBox.question(
+            self,
+            "确认删除",
+            f"确定删除该文件吗？\n{os.path.basename(self._current_path)}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            try:
+                os.remove(self._current_path)
+                self._current_path = None
+                self.refresh()
+                self._reset_preview()
+            except Exception as e:
+                QMessageBox.critical(self, "错误", f"删除失败: {e}")
+    def _reset_preview(self):
+        """重置右侧预览区到空状态"""
+        self.image_preview.hide()
+        self.text_preview.hide()
+        self.csv_preview.hide()
+        self.empty_label.show()
+        self.preview_title.setText("请选择文件")
+    def resizeEvent(self, event):
+// 第18页
+        super().resizeEvent(event)
+        # 仅对图片预览进行重缩放
+        if self.image_preview.isVisible() and self._current_path:
+            self._load_image(self._current_path)
+# -*- coding: utf-8 -*-
+"""
+数据集可视化工具页面
+支持 YOLO 格式数据集浏览、标注框叠加、统计分布
+"""
+import os
+import cv2
+import numpy as np
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtWidgets import (
+    QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
+    QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem,
+    QFileDialog, QAbstractItemView, QMessageBox
+)
+from gui.theme import Color, FontSize
+class DatasetPage(QWidget):
+    """YOLO 格式数据集可视化页面"""
+    # 默认类别映射（COCO 车辆子集）
+    DEFAULT_CLASSES = {
+        0: "car",
+        1: "motorcycle",
+        2: "bus",
+        3: "truck",
+    }
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.dataset_dir = ""
+        self.image_files = []
+        self.label_files = {}
+        self.class_names = dict(self.DEFAULT_CLASSES)
+        self._setup_ui()
+    def _setup_ui(self):
+        layout = QHBoxLayout(self)
+        layout.setSpacing(12)
+        layout.setContentsMargins(16, 16, 16, 16)
+        # ---------- 左侧 ----------
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left.setFixedWidth(300)
+        # 标题
+        title_label = QLabel("数据集浏览")
+        title_label.setStyleSheet(
+            f"font-size: {FontSize.TITLE}px; font-weight: bold; color: {Color.TEXT_PRIMARY};"
+        )
+// 第19页
+        left_layout.addWidget(title_label)
+        # 工具栏
+        toolbar = QHBoxLayout()
+        self.dir_btn = QPushButton("选择数据集")
+        self.dir_btn.setObjectName("primary")
+        self.dir_btn.clicked.connect(self._select_dataset)
+        toolbar.addWidget(self.dir_btn)
+        self.refresh_btn = QPushButton("刷新")
+        self.refresh_btn.clicked.connect(self.refresh)
+        toolbar.addWidget(self.refresh_btn)
+        left_layout.addLayout(toolbar)
+        # 统计
+        self.stats_label = QLabel("图片: 0 | 有标注: 0")
+        self.stats_label.setStyleSheet(
+            f"font-weight: bold; font-size: {FontSize.BODY}px; color: {Color.PRIMARY};"
+        )
+        left_layout.addWidget(self.stats_label)
+        # 文件列表
+        self.file_list = QListWidget()
+        left_layout.addWidget(self.file_list)
+        # 类别统计表
+        class_title = QLabel("类别分布")
+        class_title.setStyleSheet(
+            f"font-weight: bold; font-size: {FontSize.SUBTITLE}px; color: {Color.TEXT_PRIMARY};"
+        )
+        left_layout.addWidget(class_title)
+        self.class_table = QTableWidget()
+        self.class_table.setColumnCount(2)
+        self.class_table.setHorizontalHeaderLabels(["类别", "数量"])
+        self.class_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.class_table.setMaximumHeight(150)
+        left_layout.addWidget(self.class_table)
+        layout.addWidget(left)
+        # ---------- 右侧预览 ----------
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumHeight(400)
+        self.preview.setStyleSheet(
+            f"background-color: {Color.BG_DARK}; border-radius: 8px; color: {Color.TEXT_MUTED};"
+        )
+        layout.addWidget(self.preview, 1)
+        self.file_list.itemClicked.connect(self._on_file_selected)
+    def _select_dataset(self):
+        path = QFileDialog.getExistingDirectory(self, "选择数据集根目录")
+        if not path:
+            return
+        self.dataset_dir = path
+        # 尝试读取 classes.txt / data.yaml
+// 第20页
+        self._load_class_names()
+        self.refresh()
+    def _load_class_names(self):
+        """尝试从数据集目录加载类别名称"""
+        # 1. 尝试 classes.txt
+        classes_path = os.path.join(self.dataset_dir, "classes.txt")
+        if os.path.exists(classes_path):
+            try:
+                with open(classes_path, "r", encoding="utf-8") as f:
+                    names = [line.strip() for line in f if line.strip()]
+                self.class_names = {i: name for i, name in enumerate(names)}
+                return
+            except Exception:
+                pass
+        # 2. 回退到默认
+        self.class_names = dict(self.DEFAULT_CLASSES)
+    def refresh(self):
+        self.file_list.clear()
+        self.image_files = []
+        self.label_files = {}
+        if not self.dataset_dir:
+            self.stats_label.setText("请先选择数据集目录")
+            self.stats_label.setStyleSheet(
+                f"font-weight: bold; color: {Color.TEXT_MUTED};"
+            )
+            tip = QListWidgetItem("点击上方「选择数据集」按钮")
+            tip.setFlags(tip.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            tip.setForeground(Qt.GlobalColor.gray)
+            self.file_list.addItem(tip)
+            return
+        self.stats_label.setStyleSheet(
+            f"font-weight: bold; font-size: {FontSize.BODY}px; color: {Color.PRIMARY};"
+        )
+        images_dir = os.path.join(self.dataset_dir, "images")
+        labels_dir = os.path.join(self.dataset_dir, "labels")
+        if not os.path.isdir(images_dir):
+            QMessageBox.warning(
+                self, "提示",
+                f"未找到 images 目录:\n{images_dir}\n请确认数据集为 YOLO 格式"
+            )
+            return
+        # 递归扫描图片
+        for root, _dirs, files in os.walk(images_dir):
+            for f in files:
+                if f.lower().endswith((".jpg", ".jpeg", ".png", ".bmp")):
+                    rel = os.path.relpath(
+                        os.path.join(root, f), images_dir
+                    )
+                    self.image_files.append(rel)
+                    base = os.path.splitext(rel)[0] + ".txt"
+// 第21页
+                    lp = os.path.join(labels_dir, base)
+                    self.label_files[rel] = lp if os.path.exists(lp) else None
+        self.image_files.sort()
+        for rel in self.image_files:
+            item = QListWidgetItem(rel)
+            if self.label_files.get(rel):
+                item.setForeground(Qt.GlobalColor.darkGreen)
+            else:
+                item.setForeground(Qt.GlobalColor.gray)
+            self.file_list.addItem(item)
+        self._update_stats()
+    def _update_stats(self):
+        total = len(self.image_files)
+        labeled = sum(
+            1 for v in self.label_files.values() if v
+        )
+        self.stats_label.setText(f"图片: {total} | 有标注: {labeled}")
+        # 类别统计
+        class_counts = {}
+        for lp in self.label_files.values():
+            if not lp or not os.path.exists(lp):
+                continue
+            try:
+                with open(lp, "r", encoding="utf-8") as f:
+                    for line in f:
+                        parts = line.strip().split()
+                        if parts:
+                            cls = int(parts[0])
+                            class_counts[cls] = class_counts.get(cls, 0) + 1
+            except Exception:
+                continue
+        self.class_table.setRowCount(len(class_counts))
+        for row, (cls, count) in enumerate(sorted(class_counts.items())):
+            name = self.class_names.get(cls, f"class_{cls}")
+            self.class_table.setItem(row, 0, QTableWidgetItem(name))
+            self.class_table.setItem(row, 1, QTableWidgetItem(str(count)))
+        self.class_table.resizeColumnsToContents()
+    def _on_file_selected(self, item: QListWidgetItem):
+        rel = item.text()
+        img_path = os.path.join(self.dataset_dir, "images", rel)
+        if not os.path.exists(img_path):
+            self.preview.setText("图片不存在")
+            return
+        img = cv2.imread(img_path)
+        if img is None:
+            self.preview.setText("无法读取图片")
+            return
+        h, w = img.shape[:2]
+        label_path = self.label_files.get(rel)
+        if label_path and os.path.exists(label_path):
+// 第22页
+            try:
+                with open(label_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        parts = line.strip().split()
+                        if len(parts) >= 5:
+                            cls = int(parts[0])
+                            cx, cy, bw, bh = map(float, parts[1:5])
+                            x1 = int((cx - bw / 2) * w)
+                            y1 = int((cy - bh / 2) * h)
+                            x2 = int((cx + bw / 2) * w)
+                            y2 = int((cy + bh / 2) * h)
+                            colors = [
+                                (0, 255, 0), (255, 0, 0),
+                                (0, 0, 255), (255, 255, 0),
+                            ]
+                            color = colors[cls % len(colors)]
+                            cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
+                            name = self.class_names.get(
+                                cls, f"class_{cls}"
+                            )
+                            cv2.putText(
+                                img, name, (x1, max(y1 - 5, 15)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2
+                            )
+            except Exception as e:
+                self.preview.setText(f"标注解析失败: {e}")
+                return
+        # BGR -> RGB -> QPixmap
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        bytes_per_line = 3 * w
+        qimg = QImage(
+            rgb.data, w, h, bytes_per_line,
+            QImage.Format.Format_RGB888
+        )
+        pixmap = QPixmap.fromImage(qimg)
+        scaled = pixmap.scaled(
+            self.preview.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.FastTransformation,
+        )
+        self.preview.setPixmap(scaled)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.preview.pixmap() and not self.preview.pixmap().isNull():
+            current = self.file_list.currentItem()
+            if current:
+                self._on_file_selected(current)
+# -*- coding: utf-8 -*-
+"""
+友好的错误对话框
+// 第23页
+显示用户可读的错误标题 + 可展开的技术详情 + 复制按钮
+"""
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QTextEdit, QApplication, QDialogButtonBox
+)
+from PyQt6.QtGui import QIcon
+from gui.theme import Color
+class FriendlyErrorDialog(QDialog):
+    """用户友好的错误对话框"""
+    def __init__(self, title: str, message: str, details: str = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("错误")
+        self.setMinimumWidth(480)
+        self._details = details or message
+        self._setup_ui(title, message)
+    def _setup_ui(self, title: str, message: str):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(16)
+        # 标题行（图标 + 文字）
+        title_layout = QHBoxLayout()
+        icon_label = QLabel("⚠️")
+        icon_label.setStyleSheet(f"font-size: 32px; color: {Color.ERROR};")
+        title_layout.addWidget(icon_label)
+        title_label = QLabel(title)
+        title_label.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {Color.ERROR};")
+        title_label.setWordWrap(True)
+        title_layout.addWidget(title_label, 1)
+        layout.addLayout(title_layout)
+        # 用户可读描述
+        msg_label = QLabel(message)
+        msg_label.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-size: 13px;")
+        msg_label.setWordWrap(True)
+        layout.addWidget(msg_label)
+        # 详情区（可展开）
+        self.details_widget = QTextEdit()
+        self.details_widget.setReadOnly(True)
+        self.details_widget.setPlainText(self._details)
+        self.details_widget.setMaximumHeight(150)
+        self.details_widget.setStyleSheet(f"""
+            QTextEdit {{
+                background-color: {Color.BG_HOVER};
+                border: 1px solid {Color.BORDER};
+                border-radius: 4px;
+                font-family: 'Consolas', 'Courier New', monospace;
+                font-size: 11px;
+                color: {Color.TEXT_SECONDARY};
+            }}
+        """)
+// 第24页
+        self.details_widget.hide()
+        layout.addWidget(self.details_widget)
+        # 按钮行
+        btn_layout = QHBoxLayout()
+        self.toggle_details_btn = QPushButton("显示详情 ▼")
+        self.toggle_details_btn.clicked.connect(self._toggle_details)
+        btn_layout.addWidget(self.toggle_details_btn)
+        self.copy_btn = QPushButton("复制错误信息")
+        self.copy_btn.clicked.connect(self._copy_details)
+        btn_layout.addWidget(self.copy_btn)
+        btn_layout.addStretch()
+        close_btn = QPushButton("关闭")
+        close_btn.setObjectName("primary")
+        close_btn.clicked.connect(self.accept)
+        btn_layout.addWidget(close_btn)
+        layout.addLayout(btn_layout)
+    def _toggle_details(self):
+        visible = self.details_widget.isVisible()
+        self.details_widget.setVisible(not visible)
+        self.toggle_details_btn.setText("隐藏详情 ▲" if not visible else "显示详情 ▼")
+        self.adjustSize()
+    def _copy_details(self):
+        QApplication.clipboard().setText(self._details)
+        self.copy_btn.setText("✓ 已复制")
+        # 2 秒后恢复
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(2000, lambda: self.copy_btn.setText("复制错误信息"))
+def show_error(title: str, message: str, details: str = None, parent=None):
+    """快捷函数：显示友好错误对话框"""
+    dlg = FriendlyErrorDialog(title, message, details, parent)
+    dlg.exec()
+# -*- coding: utf-8 -*-
+"""
+实时视频流工作线程
+使用 QThread + 丢弃式帧队列，确保处理端始终消费最新帧，消除延迟累积
+"""
+import time
+from collections import deque
+from threading import Thread
+import cv2
+import numpy as np
+from PyQt6.QtCore import QThread, pyqtSignal, QMutex
+class StreamWorker(QThread):
+    """
+    实时视频流处理线程
+    内部使用独立读取线程 + maxlen=1 队列，处理循环总是取最新帧
+    """
+    frame_ready = pyqtSignal(np.ndarray, float)   # processed_frame, fps
+    stats = pyqtSignal(dict)                      # 性能统计 {"infer_ms": float}
+    error = pyqtSignal(str)
+// 第25页
+    stopped_signal = pyqtSignal()
+    log = pyqtSignal(str)
+    def __init__(self, source, processor, parent=None):
+        super().__init__(parent)
+        self.source = source          # int (camera) or str (URL)
+        self.processor = processor
+        self._running = False
+        self._paused = False
+        self._mutex = QMutex()
+        self._frame_queue = deque(maxlen=1)
+    def _is_running(self):
+        self._mutex.lock()
+        try:
+            return self._running
+        finally:
+            self._mutex.unlock()
+    def _is_paused(self):
+        self._mutex.lock()
+        try:
+            return self._paused
+        finally:
+            self._mutex.unlock()
+    def is_paused(self):
+        """公共接口：查询暂停状态"""
+        return self._is_paused()
+    def run(self):
+        cap = cv2.VideoCapture(self.source)
+        if not cap.isOpened():
+            self.error.emit(f"无法打开视频源: {self.source}")
+            self.stopped_signal.emit()
+            return
+        self._running = True
+        self._paused = False
+        # 启动独立读取线程，持续抓取最新帧到队列
+        def _read_loop():
+            while self._is_running():
+                ret, frame = cap.read()
+                if ret:
+                    self._frame_queue.append(frame)
+                else:
+                    time.sleep(0.01)
+        reader = Thread(target=_read_loop, daemon=True)
+        reader.start()
+        fps_counter = 0
+        fps = 0.0
+        last_time = time.time()
+        try:
+            while self._is_running():
+                if self._is_paused():
+                    time.sleep(0.05)
+// 第26页
+                    continue
+                if not self._frame_queue:
+                    time.sleep(0.001)
+                    continue
+                # 取最新帧（旧的已被丢弃）
+                frame = self._frame_queue.pop()
+                t0 = time.time()
+                processed = self.processor.process(frame)
+                infer_ms = (time.time() - t0) * 1000
+                self.stats.emit({"infer_ms": infer_ms})
+                # 计算 FPS
+                fps_counter += 1
+                current_time = time.time()
+                elapsed = current_time - last_time
+                if elapsed >= 1.0:
+                    fps = fps_counter / elapsed
+                    fps_counter = 0
+                    last_time = current_time
+                self.frame_ready.emit(processed, fps)
+        finally:
+            cap.release()
+            self._frame_queue.clear()
+            self.stopped_signal.emit()
+    def stop(self):
+        self._mutex.lock()
+        self._running = False
+        self._mutex.unlock()
+        self.wait(3000)
+    def pause(self):
+        self._mutex.lock()
+        self._paused = True
+        self._mutex.unlock()
+    def resume(self):
+        self._mutex.lock()
+        self._paused = False
+        self._mutex.unlock()
+# -*- coding: utf-8 -*-
+"""
+文件处理工作线程
+使用 QRunnable + QThreadPool，支持暂停、取消、进度汇报和预览帧回传
+"""
+import datetime
+import os
+import time
+import cv2
+import numpy as np
+from PyQt6.QtCore import QRunnable, pyqtSignal, QObject, QMutex, QWaitCondition
+class FileProcessorWorkerSignals(QObject):
+    progress = pyqtSignal(int)           # 0-100
+    frame_ready = pyqtSignal(np.ndarray) # 中间预览帧
+// 第27页
+    stats = pyqtSignal(dict)             # 性能统计 {"infer_ms": float}
+    finished = pyqtSignal(object)        # 结果：ndarray（图片）或 str（视频路径）
+    error = pyqtSignal(str)
+    log = pyqtSignal(str)
+class FileProcessorWorker(QRunnable):
+    """文件处理 worker（图片或视频）"""
+    def __init__(self, file_path, mode, model_path=None, config=None,
+                 preview_interval=5, output_path=None):
+        super().__init__()
+        self.file_path = file_path
+        self.mode = mode
+        self.model_path = model_path
+        self.config = config or {}
+        self.preview_interval = preview_interval
+        self.output_path = output_path
+        self.signals = FileProcessorWorkerSignals()
+        self._cancelled = False
+        self._paused = False
+        self._mutex = QMutex()
+        self._pause_cond = QWaitCondition()
+    def cancel(self):
+        self._mutex.lock()
+        self._cancelled = True
+        self._paused = False
+        self._pause_cond.wakeAll()
+        self._mutex.unlock()
+    def pause(self):
+        self._mutex.lock()
+        self._paused = True
+        self._mutex.unlock()
+    def resume(self):
+        self._mutex.lock()
+        self._paused = False
+        self._pause_cond.wakeAll()
+        self._mutex.unlock()
+    def _check_cancelled(self) -> bool:
+        self._mutex.lock()
+        try:
+            return self._cancelled
+        finally:
+            self._mutex.unlock()
+    def _wait_if_paused(self):
+        self._mutex.lock()
+        try:
+            while self._paused and not self._cancelled:
+                self._pause_cond.wait(self._mutex)
+        finally:
+            self._mutex.unlock()
+    def run(self):
+        try:
+// 第28页
+            ext = os.path.splitext(self.file_path)[1].lower()
+            if ext in (".jpg", ".png", ".jpeg", ".bmp"):
+                self._process_image()
+            elif ext in (".mp4", ".avi", ".mov", ".mkv"):
+                self._process_video()
+            else:
+                raise ValueError(f"不支持的文件格式: {ext}")
+        except Exception as e:
+            self.signals.error.emit(str(e))
+    def _create_processor(self):
+        from core.processors import get_processor
+        if self.mode == "自定义模型":
+            if not self.model_path:
+                raise ValueError("自定义模型需要提供 model_path")
+            return get_processor(self.mode, model_path=self.model_path)
+        elif self.mode == "车速检测":
+            return get_processor(self.mode, model_path=self.model_path or "yolo11n.pt",
+                                 config=self.config)
+        else:
+            return get_processor(self.mode)
+    def _process_image(self):
+        img = cv2.imread(self.file_path)
+        if img is None:
+            raise ValueError("无法读取图片")
+        self._wait_if_paused()
+        if self._check_cancelled():
+            return
+        processor = self._create_processor()
+        result = processor.process(img)
+        if hasattr(processor, "generate_report"):
+            try:
+                processor.generate_report()
+            except Exception as e:
+                self.signals.log.emit(f"[警告] 生成报告失败: {e}")
+        self.signals.progress.emit(100)
+        self.signals.finished.emit(result)
+    def _generate_output_path(self):
+        """根据输入文件名、输出目录和时间戳生成输出路径"""
+        output_dir = self.config.get("output_dir", ".")
+        os.makedirs(output_dir, exist_ok=True)
+        base = os.path.splitext(os.path.basename(self.file_path))[0]
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        return os.path.join(output_dir, f"{base}_enhanced_{timestamp}.mp4")
+    def _process_video(self):
+        cap = cv2.VideoCapture(self.file_path)
+        if not cap.isOpened():
+            raise ValueError("无法打开视频文件")
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+// 第29页
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        out_path = self.output_path or self._generate_output_path()
+        ext = os.path.splitext(out_path)[1].lower()
+        # 优先 mp4v，失败回退 XVID + .avi
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        out = cv2.VideoWriter(out_path, fourcc, fps, (width, height))
+        if not out.isOpened() and ext in (".mp4", ".mov"):
+            out_path = out_path.replace(ext, ".avi")
+            fourcc = cv2.VideoWriter_fourcc(*"XVID")
+            out = cv2.VideoWriter(out_path, fourcc, fps, (width, height))
+            self.signals.log.emit(f"[警告] mp4v 编码器不可用，已回退到 XVID (.avi)")
+        if not out.isOpened():
+            cap.release()
+            raise RuntimeError("无法初始化视频编码器，请检查系统编解码器")
+        processor = self._create_processor()
+        count = 0
+        try:
+            while True:
+                if self._check_cancelled():
+                    self.signals.log.emit("[信息] 处理已取消")
+                    break
+                self._wait_if_paused()
+                if self._check_cancelled():
+                    break
+                ret, frame = cap.read()
+                if not ret:
+                    break
+                t0 = time.time()
+                result = processor.process(frame)
+                infer_ms = (time.time() - t0) * 1000
+                self.signals.stats.emit({"infer_ms": infer_ms})
+                out.write(result)
+                count += 1
+                if total > 0:
+                    progress = int(count / total * 100)
+                    self.signals.progress.emit(progress)
+                if count % self.preview_interval == 0:
+                    self.signals.frame_ready.emit(result)
+        finally:
+            cap.release()
+            out.release()
+            if not self._check_cancelled():
+                if hasattr(processor, "generate_report"):
+                    try:
+                        processor.generate_report()
+                    except Exception as e:
+                        self.signals.log.emit(f"[警告] 生成报告失败: {e}")
+                self.signals.finished.emit(out_path)
+            else:
+                # 取消时删除未完成的输出文件
+// 第30页
+                if os.path.exists(out_path):
+                    os.remove(out_path)
+                self.signals.finished.emit(None)
+# -*- coding: utf-8 -*-
+"""
+图像格式转换工具
+提供 OpenCV BGR 与 Qt 图像之间的转换，以及等比缩放
+"""
+import cv2
+import numpy as np
+from PyQt6.QtGui import QImage, QPixmap
+def cv_to_qimage(cv_img):
+    """
+    将 OpenCV BGR 图像转换为 Qt QImage (RGB888)
+    参数:
+        cv_img: numpy.ndarray, BGR 格式
+    返回:
+        QImage, RGB888 格式
+    """
+    if cv_img is None:
+        return QImage()
+    rgb = cv2.cvtColor(cv_img, cv2.COLOR_BGR2RGB)
+    h, w, ch = rgb.shape
+    bytes_per_line = ch * w
+    return QImage(rgb.data, w, h, bytes_per_line, QImage.Format.Format_RGB888)
+def cv_to_qpixmap(cv_img):
+    """
+    将 OpenCV BGR 图像转换为 Qt QPixmap
+    参数:
+        cv_img: numpy.ndarray, BGR 格式
+    返回:
+        QPixmap
+    """
+    qimg = cv_to_qimage(cv_img)
+    return QPixmap.fromImage(qimg)
+def resize_keep_ratio(img, target_w, target_h):
+    """
+    等比例缩放图像，保持长宽比，使其适应目标尺寸
+    参数:
+        img: numpy.ndarray，输入图像
+        target_w: 目标宽度
+        target_h: 目标高度
+    返回:
+        缩放后的图像，numpy.ndarray
+    """
+    h, w = img.shape[:2]
+    scale = min(target_w / w, target_h / h)
+    nw = int(w * scale)
+    nh = int(h * scale)
+    return cv2.resize(img, (nw, nh))
